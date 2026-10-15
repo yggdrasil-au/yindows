@@ -13,25 +13,10 @@ public static class WindowManager {
     private static Canvas? _canvas;
     private static bool _isLoading = true;
     private static int _loadingTicks;
-    private const int CompactClockScale = 2;
-    private const int CompactClockGlyphWidth = 5;
-    private const int CompactClockSpacing = 1;
-    private static readonly string[][] CompactClockDigits = {
-        new[] { "01110", "10001", "10011", "10101", "11001", "10001", "01110" },
-        new[] { "00100", "01100", "00100", "00100", "00100", "00100", "01110" },
-        new[] { "01110", "10001", "00001", "00010", "00100", "01000", "11111" },
-        new[] { "11110", "00001", "00001", "01110", "00001", "00001", "11110" },
-        new[] { "00010", "00110", "01010", "10010", "11111", "00010", "00010" },
-        new[] { "11111", "10000", "10000", "11110", "00001", "00001", "11110" },
-        new[] { "01110", "10000", "10000", "11110", "10001", "10001", "01110" },
-        new[] { "11111", "00001", "00010", "00100", "01000", "01000", "01000" },
-        new[] { "01110", "10001", "10001", "01110", "10001", "10001", "01110" },
-        new[] { "01110", "10001", "10001", "01111", "00001", "00001", "01110" },
-    };
 
     private static readonly Color DesktopColor = Color.FromArgb(0, 90, 158);
     private static readonly Color TaskbarColor = Color.FromArgb(23, 23, 23);
-    private static readonly Color StartButtonColor = Color.FromArgb(0, 120, 215);
+    private static readonly Color StartButtonColor = TaskbarColor;
     private static readonly Color StartMenuColor = Color.FromArgb(32, 32, 32);
 
     public static void BootIntoYindows() {
@@ -56,7 +41,7 @@ public static class WindowManager {
             MouseHandler.Update(height);
             Render(canvas, width, height);
 
-            DrawCursor(canvas, (int)MouseManager.X, (int)MouseManager.Y);
+            DrawCursor(canvas, MouseManager.X, MouseManager.Y);
         }
 
         canvas.Display(); // Swap double buffer to screen
@@ -111,7 +96,7 @@ public static class WindowManager {
         canvas.Clear(DesktopColor);
 
         // 2. Taskbar (Dark mode)
-        int taskbarHeight = 40;
+        int taskbarHeight = 60;
         int taskbarY = screenHeight - taskbarHeight;
         canvas.DrawFilledRectangle(TaskbarColor, 0, taskbarY, screenWidth, taskbarHeight);
 
@@ -132,13 +117,18 @@ public static class WindowManager {
         DateTime localTime = GetCurrentTime();
         string timeStr = $"{localTime.Hour:D2}:{localTime.Minute:D2}:{localTime.Second:D2}";
         string dateStr = $"{localTime.Year:D4}-{localTime.Month:D2}-{localTime.Day:D2}";
+
         PCScreenFont font = PCScreenFont.DefaultFont;
-        int timeWidth = MeasureCompactClock(timeStr);
+
+        // Measure both strings using the same default font
+        int timeWidth = font.MeasureString(timeStr);
         int dateWidth = font.MeasureString(dateStr);
         int rightMargin = 15; // Padding from the edge of the screen
 
-        DrawCompactClock(canvas, timeStr, Color.White, screenWidth - timeWidth - rightMargin, taskbarY + 1);
-        canvas.DrawString(dateStr, font, Color.White, screenWidth - dateWidth - rightMargin, taskbarY + 20);
+        // Draw both using canvas.DrawString to ensure identical sizing
+        // Taskbar is 40px tall. Y offsets (+4 and +22) cleanly stack the two 16px-tall strings.
+        canvas.DrawString(timeStr, font, Color.White, screenWidth - timeWidth - rightMargin, taskbarY + 4);
+        canvas.DrawString(dateStr, font, Color.White, screenWidth - dateWidth - rightMargin, taskbarY + 22);
     }
 
     private static void DrawStartButtonLogo(Canvas canvas, int buttonWidth, int buttonY, int buttonHeight) {
@@ -148,7 +138,7 @@ public static class WindowManager {
         for (int row = 0; row < StartMenuLogoAsset.Height; row++) {
             for (int column = 0; column < StartMenuLogoAsset.Width; column++) {
                 int argb = StartMenuLogoAsset.Pixels[row * StartMenuLogoAsset.Width + column];
-                int alpha = (int)((uint)argb >> 24);
+                int alpha = argb >>> 24;
                 if (alpha == 0) {
                     continue;
                 }
@@ -172,38 +162,5 @@ public static class WindowManager {
         return TimeZones.ConvertUtcToLocal(HardwareClock.GetCurrentTime());
     }
 
-    private static int MeasureCompactClock(string value) {
-        return (value.Length * (CompactClockGlyphWidth + CompactClockSpacing) - CompactClockSpacing) * CompactClockScale;
-    }
 
-    private static void DrawCompactClock(Canvas canvas, string value, Color color, int x, int y) {
-        int characterAdvance = (CompactClockGlyphWidth + CompactClockSpacing) * CompactClockScale;
-        for (int characterIndex = 0; characterIndex < value.Length; characterIndex++) {
-            char character = value[characterIndex];
-            int characterX = x + (characterIndex * characterAdvance);
-            if (character == ':') {
-                canvas.DrawFilledRectangle(color, characterX + (2 * CompactClockScale), y + (1 * CompactClockScale), CompactClockScale, CompactClockScale);
-                canvas.DrawFilledRectangle(color, characterX + (2 * CompactClockScale), y + (5 * CompactClockScale), CompactClockScale, CompactClockScale);
-                continue;
-            }
-
-            if (character < '0' || character > '9') {
-                continue;
-            }
-
-            string[] digit = CompactClockDigits[character - '0'];
-            for (int row = 0; row < digit.Length; row++) {
-                for (int column = 0; column < CompactClockGlyphWidth; column++) {
-                    if (digit[row][column] == '1') {
-                        canvas.DrawFilledRectangle(
-                            color,
-                            characterX + (column * CompactClockScale),
-                            y + (row * CompactClockScale),
-                            CompactClockScale,
-                            CompactClockScale);
-                    }
-                }
-            }
-        }
-    }
 }

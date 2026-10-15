@@ -176,6 +176,10 @@ public sealed class PreOsShell {
             case "timezone":
                 ExecuteTimeZoneCommand(arguments);
                 break;
+            case "clear":
+            case "cls":
+                ShellOutput.Clear();
+                break;
             default:
                 ShellOutput.WriteLine($"\"{command}\" is not an OS command. Type 'help' for OS commands.");
                 break;
@@ -192,6 +196,7 @@ public sealed class PreOsShell {
         ShellOutput.WriteLine("  timezone list                List available timezones");
         ShellOutput.WriteLine("  timezone current             Show the selected timezone");
         ShellOutput.WriteLine("  timezone set <index or ID>   Select a timezone");
+        ShellOutput.WriteLine("  clear                        Clear the shell output");
     }
 
     private static void ExecuteTimeZoneCommand(string arguments) {

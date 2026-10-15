@@ -3,7 +3,7 @@
   "qemu": {
     "memory": "4G",
     "machineType": "q35",
-    "cpuModel": "max",
+    "cpuModel": "host",
     "serialMode": "stdio",
     "networkCard": "e1000e",
     "keyboard": "ps2",
