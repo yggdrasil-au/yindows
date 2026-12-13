@@ -1,4 +1,4 @@
-<Project Sdk="Cosmos.Sdk/3.0.89">
+<Project Sdk="Cosmos.Sdk/3.0.101">
 
     <!-- dotnet settings -->
     <PropertyGroup>
@@ -15,34 +15,16 @@
 
     <!-- Core kernel and System packages -->
     <ItemGroup>
-        <PackageReference Include="Cosmos.Kernel" Version="3.0.89" />
-        <PackageReference Include="Cosmos.Kernel.System" Version="3.0.89" />
-        <Compile Remove="CursorAsset.g.cs" />
+        <PackageReference Include="Cosmos.Kernel" Version="3.0.101" />
+        <PackageReference Include="Cosmos.Kernel.System" Version="3.0.101" />
     </ItemGroup>
 
 
     <!-- Cosmos Settings -->
     <PropertyGroup>
         <CosmosEnableStorage>true</CosmosEnableStorage>
+        <CosmosKernelClass>yggdrasilKernel.YggdrasilKernel</CosmosKernelClass>
     </PropertyGroup>
-
-
-    <!-- Extracts the Windows cursor asset for the project -->
-    <Target Name="ExtractWindowsCursor" BeforeTargets="CoreCompile" Condition="$([MSBuild]::IsOSPlatform('Windows')) And Exists('$(WINDIR)\Cursors\aero_arrow.cur')">
-        <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)tools\ExtractCursor.ps1&quot; -InputPath &quot;$(WINDIR)\Cursors\aero_arrow.cur&quot; -OutputPath &quot;$(IntermediateOutputPath)CursorAsset.g.cs&quot;" />
-        <ItemGroup>
-            <Compile Include="$(IntermediateOutputPath)CursorAsset.g.cs" />
-        </ItemGroup>
-    </Target>
-
-    <Target Name="GenerateStartMenuLogo" BeforeTargets="CoreCompile">
-        <Error Condition="'$(OS)' != 'Windows_NT'" Text="The Start menu logo asset must be generated on Windows." />
-        <Error Condition="!Exists('$(WINDIR)\System32\@WLOGO_96x96.png')" Text="Could not find $(WINDIR)\System32\@WLOGO_96x96.png. Restore this image from your Windows installation and rebuild." />
-        <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)tools\ExtractStartMenuLogo.ps1&quot; -InputPath &quot;$(WINDIR)\System32\@WLOGO_96x96.png&quot; -OutputPath &quot;$(IntermediateOutputPath)StartMenuLogoAsset.g.cs&quot;" />
-        <ItemGroup>
-            <Compile Include="$(IntermediateOutputPath)StartMenuLogoAsset.g.cs" />
-        </ItemGroup>
-    </Target>
 
 
     <!-- Redirects build output and intermediate files to the 'Build' directory -->

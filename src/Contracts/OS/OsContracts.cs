@@ -1,0 +1,162 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace yggdrasilKernel.Contracts.OS;
+
+public enum RegistryValueType {
+    String,
+    Int32,
+    Boolean,
+}
+
+public sealed record RegistryEntry(
+    string Key,
+    RegistryValueType ValueType,
+    string RawValue
+);
+
+public interface IRegistryService {
+    bool IsVolatileFallback { get; }
+    long Sequence { get; }
+    bool Load();
+    bool Save();
+    bool TryGetEntry(string key, out RegistryEntry? entry);
+    string GetString(string key, string defaultValue = "");
+    int GetInt(string key, int defaultValue = 0);
+    bool GetBool(string key, bool defaultValue = false);
+    void SetString(string key, string value);
+    void SetInt(string key, int value);
+    void SetBool(string key, bool value);
+    bool DeleteKey(string key);
+    IReadOnlyList<RegistryEntry> ListEntries(string? prefix = null);
+}
+
+public enum PrivilegeLevel {
+    System,
+    Admin,
+    Standard,
+}
+
+public sealed record UserAccount(
+    string AccountId,
+    string Username,
+    PrivilegeLevel PrivilegeLevel,
+    bool IsInteractive,
+    string PasswordSaltHex,
+    string PasswordHashHex,
+    int Pbkdf2Iterations
+) {
+    public bool HasPassword => Pbkdf2Iterations > 0 && !string.IsNullOrEmpty(PasswordHashHex);
+}
+
+public sealed record AuthResult(
+    bool Succeeded,
+    UserAccount? Account,
+    string Message
+);
+
+public interface IAccountService {
+    bool IsVolatileFallback { get; }
+    bool Load();
+    bool Save();
+    IReadOnlyList<UserAccount> ListAccounts();
+    UserAccount? FindByUsername(string username);
+    UserAccount GetDefaultAccount();
+    AuthResult Authenticate(string username, string? password);
+    bool CreateAccount(
+        string username,
+        string? password,
+        PrivilegeLevel privilegeLevel,
+        bool isInteractive,
+        out string error
+    );
+    bool SetPassword(string username, string? newPassword, out string error);
+    bool DeleteAccount(string username, out string error);
+}
+
+public enum SessionState {
+    SignedOut,
+    Locked,
+    Active,
+}
+
+public interface ISessionManager {
+    SessionState State { get; }
+    UserAccount? ActiveAccount { get; }
+    void SignIn(UserAccount account);
+    void Lock();
+    void Unlock();
+    void SignOut();
+}
+
+public sealed record TimeZoneSummary(
+    string Id,
+    string DisplayName
+);
+
+public interface ITimeService {
+    string CurrentTimeZoneId { get; }
+    string CurrentTimeZoneDisplayName { get; }
+    IReadOnlyList<TimeZoneSummary> GetAvailableTimeZones();
+    DateTime GetUtcNow();
+    DateTime GetLocalNow();
+    DateTime ConvertUtcToLocal(DateTime utcTime);
+    bool TrySetTimeZone(string timeZoneId, out string error);
+    bool TrySetTimeZoneByIndex(int oneBasedIndex, out string error);
+    void InitializeFromRegistry();
+}
+
+public enum BackgroundMode {
+    Image,
+    SolidColor,
+}
+
+public sealed record BackgroundSettings(
+    BackgroundMode Mode,
+    uint SolidColorArgb,
+    string WallpaperPath
+);
+
+public enum UiAssetKind {
+    Font,
+    DesktopWallpaper,
+    LockWallpaper,
+    Cursor,
+    StartLogo,
+}
+
+public sealed record AssetLoadResult(
+    UiAssetKind Kind,
+    bool LoadedFromDisk,
+    string SourcePath,
+    byte[]? RawBytes,
+    int Width,
+    int Height,
+    int[]? ArgbPixels,
+    string DiagnosticMessage
+);
+
+public interface IAssetService {
+    BackgroundSettings GetDesktopBackgroundSettings();
+    BackgroundSettings GetLockScreenBackgroundSettings();
+    bool SetDesktopBackgroundImage(string path, out string error);
+    bool SetDesktopBackgroundColor(string hexColor, out string error);
+    bool SetLockBackgroundImage(string path, out string error);
+    bool SetLockBackgroundColor(string hexColor, out string error);
+    AssetLoadResult LoadFontBytes();
+    AssetLoadResult LoadCursorImage();
+    AssetLoadResult LoadStartLogoImage();
+    AssetLoadResult LoadWallpaperImage(UiAssetKind kind, string path);
+}
+
+public sealed record AssetSeedSummary(
+    int CopiedCount,
+    int SkippedCount,
+    int FailedCount,
+    string? SeedDriveRoot
+);
+
+public interface IAssetSeederService {
+    AssetSeedSummary SeedMissingAssets();
+}

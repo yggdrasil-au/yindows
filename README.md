@@ -1,6 +1,8 @@
 # YggdrasilOS
 
-YggdrasilOS is an x64/ARM64 Cosmos Gen 3 kernel project targeting .NET 10. It currently includes a command shell, a FAT-backed VFS, Windows-style drive-letter path resolution, a DiskManager CLI, and an experimental graphical desktop.
+YggdrasilOS is an x64/ARM64 Cosmos Gen 3 kernel project targeting .NET 10. It includes a 10-second boot menu, a PreOs recovery shell (`PreOsShell`), a FAT-backed VFS with Windows-style drive-letter path resolution, a DiskManager CLI, crash-safe A/B registry and local accounts, and a minimal Windows 10-style graphical shell (`LockScreen`, `LoginScreen`, `Desktop`).
+
+See [Docs/src/SUMMARY.md](Docs/src/SUMMARY.md) for the full project documentation (`mdBook`).
 
 ## Requirements
 
@@ -28,13 +30,19 @@ This runs `cosmos build`. To build ARM64 directly:
 dotnet build .\yggdrasilKernel.csproj -c Debug -r linux-arm64 --verbosity minimal
 ```
 
+Stage optional Windows 10 UI assets (`segoeui.ttf`, `img0.png`, `img100.png`, `aero_arrow.png`, `start_logo.png`) into `Build\assets.seed.img` on Windows (no elevation required; clean builds still boot using compiled fallbacks when omitted):
+
+```powershell
+.\tools\StageAssets.ps1
+```
+
 Run the kernel in QEMU:
 
 ```powershell
 .\run.ps1
 ```
 
-`run.ps1` builds the kernel and starts QEMU with `Fat.C.img` attached as a disk. The kernel can write partition tables, metadata, and filesystems to attached images. Use disposable copies for development and never point the DiskManager at a disk containing data you need.
+`run.ps1` builds the kernel and starts QEMU with `Fat.C.img` attached (plus `Build\assets.seed.img` as a read-only seed disk on `ahci0.2` when present). The kernel can write partition tables, metadata, and filesystems to attached writable images. Use disposable copies for development and never point the DiskManager at a disk containing data you need.
 
 ## Shell
 
@@ -52,7 +60,17 @@ AA:\> cd /Projects
 
 The line editor supports command history, Tab completion, quoted paths, PageUp/PageDown and mouse-wheel scrollback, and numpad navigation. Up/Down navigate command history; with NumLock on, the numpad enters numbers.
 
-Available commands include `ls`/`dir`, `cd`, `pwd`, `cat`/`type`, `tree`, `mkdir`, `rm`/`del`, `rmdir`, `write`, `drives`, `space [drive:]`, `diskmanager`, `clear`, `halt`, and `yindows`.
+Available top-level commands include `ls`/`dir`, `cd`, `pwd`, `cat`/`type`, `tree`, `mkdir`, `rm`/`del`, `rmdir`, `write`, `drives`, `space [drive:]`, `diskmanager`, `os`, `clear`/`cls`, and `shutdown`/`halt`.
+
+Enter `os` to open the OS submenu (`OS> `) or run `os <subcommand>` directly:
+
+- `os yindows`: launch the graphical OS (`LockScreen` -> `LoginScreen` -> `Desktop`)
+- `os timezone list | current | set <index|ID>`: inspect or change the system timezone
+- `os reg list [prefix] | get <key> | set <key> <str|int|bool>:<value> | del <key>`: inspect or edit `OsRegistry`
+- `os user list | add <name> [password] | passwd <name> [newPassword] | del <name>`: manage local user accounts (default `SYSTEM`)
+- `os wallpaper desktop|lock image <path> | color <#RRGGBB>`: configure Desktop or Lock Screen backgrounds
+- `os inspect <path>`: inspect an executable binary header (PE32, PE32+, ELF32, ELF64, Yggdrasil native manifest)
+- `os klog [count]`: display recent entries from the kernel log ring buffer
 
 `drives` and DiskManager volume listings show total capacity without scanning FAT allocation tables. Use `space` or `space D:` to request exact used/free space; the scan runs in the background and reports results when complete.
 
@@ -80,13 +98,15 @@ Persistent drive assignments use the v3 raw metadata partition when available an
 
 ## Project Layout
 
-- `src/Kernel.cs`: Cosmos kernel lifecycle and top-level mode dispatch
-- `src/PreOs/Shell/`: pre-Yindows shell, line editor, scrollback, DiskManager CLI, and disk-space query
-- `src/Kernel/Storage/`: disk initialization, metadata layout, and FAT formatting
-- `src/Kernel/Vfs/`: volume manager, persistent drive assignments, and path/file wrappers
-- `src/PreOs/Desktop/`: Yindows window manager, mouse handling, and generated cursor asset
+- `src/Kernel.cs` and `src/Boot/`: Cosmos kernel entry point, compile-time composition root (`KernelServices`), and top-level boot/mode coordinator (`BootCoordinator`)
+- `src/Contracts/`: Layer 0 pure .NET BCL interfaces and shared data types (`Boot`, `Kernel`, `OS`, `UI`)
+- `src/Kernel/`: Layer 1 HAL, diagnostics (`KernelLogger`), display ownership (`DisplayModeController`), storage formatting, and FAT-backed VFS (`YindowsIO`)
+- `src/PreOs/`: Layer 2A 10-second boot menu (`BootMenuController`), recovery shell (`PreOsShell`), line editor, scrollback, DiskManager CLI, and background disk-space query
+- `src/OS/`: Layer 2B headless OS services (`Paths`, crash-safe A/B `Registry`, `Accounts`, `Session`, `Time`, `Assets`, and `Execution` format detector/personality stubs)
+- `src/UI/`: Layer 3 shared off-screen compositor (`UI/Core`), isolated `LockScreen`, `LoginScreen`, and `Desktop` screens, and `UiSessionHost`
 - `Bootloader/`: Limine boot configuration
-- `tools/`: build-time helper scripts
+- `Docs/`: `mdBook` documentation site ([Docs/src/SUMMARY.md](Docs/src/SUMMARY.md))
+- `tools/`: host tooling (`StageAssets.ps1`, `AssetSeeder/`, `VerifyArchitecture.ps1`, `GenerateTimeZoneCatalog.ps1`)
 
 The pre-Yindows shell is a kernel-mode maintenance environment, not firmware and not a user-mode process. The shell, DiskManager, storage layer, and current Yindows desktop all run in the same Cosmos kernel with the same privilege level. Cosmos provides kernel-thread scheduling, but this project does not yet implement isolated user processes or a syscall boundary. Source folders are organized by responsibility; namespaces are declared in the C# files.
 

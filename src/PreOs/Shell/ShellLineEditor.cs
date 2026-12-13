@@ -1,33 +1,60 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using Cosmos.Kernel.System.Keyboard;
-using Cosmos.Kernel.System.Mouse;
-using Cosmos.Kernel.System.Timer;
-using yggdrasilKernel.Storage;
-using yggdrasilKernel.Vfs;
-using yggdrasilKernel;
+using Cosmos.Kernel.System.Input;
+using Cosmos.Kernel.System.Timers;
+using yggdrasilKernel.Contracts.Kernel;
+using yggdrasilKernel.Kernel.Vfs;
 
 namespace yggdrasilKernel.PreOs.Shell;
 
 public static class ShellLineEditor {
     private static readonly List<string> _history = new();
+    private static IKernelLog? _log;
+
     private static readonly string[] ShellCommands = {
-        "help", "clear", "cls", "halt", "shutdown", "pwd", "drives", "space", "diskmanager", "diskmgmt",
+        "help", "clear", "cls", "exit", "halt", "shutdown", "pwd", "drives", "space", "diskmanager", "diskmgmt",
         "diskpart", "ls", "dir", "cd", "cat", "type", "tree", "mkdir", "rm", "del", "rmdir",
-        "write", "testwrite", "os",
+        "write", "testwrite", "display", "os",
     };
+
     private static readonly string[] OsCommands = {
-        "help", "?", "back", "exit", "quit", "yindows", "timezone",
+        "help", "?", "back", "exit", "quit", "yindows", "timezone", "reg", "user", "wallpaper", "display", "inspect", "klog",
+        "clear", "cls",
     };
+
+    private static readonly string[] OsDisplayCommands = {
+        "list", "current", "set",
+    };
+
     private static readonly string[] OsTimeZoneCommands = {
         "list", "current", "set",
     };
+
+    private static readonly string[] OsRegCommands = {
+        "list", "get", "set", "del",
+    };
+
+    private static readonly string[] OsUserCommands = {
+        "list", "add", "passwd", "del",
+    };
+
+    private static readonly string[] OsWallpaperTargets = {
+        "desktop", "lock",
+    };
+
     private static readonly string[] DiskManagerCommands = {
         "help", "home", "exit", "back", "quit", "clear", "cls", "list", "disks", "partitions",
         "parts", "volumes", "drives", "space", "assign", "format", "init", "reset", "wipe", "erase", "rescan", "info",
     };
+
+    /* :: :: Methods :: START :: */
+
+    public static void ConfigureLog(IKernelLog? log) {
+        _log = log;
+    }
 
     public static string ReadLine(string prompt, bool diskManagerMode = false, bool osMenuMode = false) {
         StringBuilder buffer = new();
@@ -41,7 +68,7 @@ public static class ShellLineEditor {
         int cycleIndex = -1;
         List<string>? cycleItems = null;
 
-        Console.Write(prompt);
+        ShellOutput.BeginPrompt(prompt);
         while (true) {
             DiskSpaceQuery.PumpCompleted(prompt, buffer.ToString(), cursor);
 
@@ -68,6 +95,7 @@ public static class ShellLineEditor {
                         _history.Add(result);
                     }
                     return result;
+
                 case ConsoleKey.Tab:
                     if (cycleItems is not null && cycleBaseLine is not null
                         && string.Equals(buffer.ToString(), lastCompletedLine, StringComparison.Ordinal)) {
@@ -90,6 +118,7 @@ public static class ShellLineEditor {
                     }
                     Redraw(prompt, buffer, cursor);
                     break;
+
                 case ConsoleKey.Backspace:
                     if (cursor > 0) {
                         buffer.Remove(cursor - 1, 1);
@@ -98,6 +127,7 @@ public static class ShellLineEditor {
                     ResetCompletion(ref cycleBaseLine, ref lastCompletedLine, ref cycleItems, ref cycleIndex);
                     Redraw(prompt, buffer, cursor);
                     break;
+
                 case ConsoleKey.Delete:
                     if (cursor < buffer.Length) {
                         buffer.Remove(cursor, 1);
@@ -105,6 +135,7 @@ public static class ShellLineEditor {
                     ResetCompletion(ref cycleBaseLine, ref lastCompletedLine, ref cycleItems, ref cycleIndex);
                     Redraw(prompt, buffer, cursor);
                     break;
+
                 case ConsoleKey.LeftArrow:
                 case ConsoleKey.NumPad4 when !KeyboardManager.NumLock:
                     if (cursor > 0) {
@@ -113,6 +144,7 @@ public static class ShellLineEditor {
                         Redraw(prompt, buffer, cursor);
                     }
                     break;
+
                 case ConsoleKey.RightArrow:
                 case ConsoleKey.NumPad6 when !KeyboardManager.NumLock:
                     if (cursor < buffer.Length) {
@@ -121,12 +153,14 @@ public static class ShellLineEditor {
                         Redraw(prompt, buffer, cursor);
                     }
                     break;
+
                 case ConsoleKey.Home:
                 case ConsoleKey.NumPad7 when !KeyboardManager.NumLock:
                     cursor = 0;
                     ResetCompletion(ref cycleBaseLine, ref lastCompletedLine, ref cycleItems, ref cycleIndex);
                     Redraw(prompt, buffer, cursor);
                     break;
+
                 case ConsoleKey.End:
                 case ConsoleKey.NumPad1 when !KeyboardManager.NumLock:
                     if (ShellOutput.IsScrolledBack) {
@@ -138,6 +172,7 @@ public static class ShellLineEditor {
                     }
                     ResetCompletion(ref cycleBaseLine, ref lastCompletedLine, ref cycleItems, ref cycleIndex);
                     break;
+
                 case ConsoleKey.UpArrow:
                 case ConsoleKey.NumPad8 when !KeyboardManager.NumLock:
                     if ((key.Modifiers & ConsoleModifiers.Shift) != 0) {
@@ -152,6 +187,7 @@ public static class ShellLineEditor {
                         Redraw(prompt, buffer, cursor);
                     }
                     break;
+
                 case ConsoleKey.DownArrow:
                 case ConsoleKey.NumPad2 when !KeyboardManager.NumLock:
                     if ((key.Modifiers & ConsoleModifiers.Shift) != 0) {
@@ -163,14 +199,17 @@ public static class ShellLineEditor {
                         Redraw(prompt, buffer, cursor);
                     }
                     break;
+
                 case ConsoleKey.PageUp:
                 case ConsoleKey.NumPad9 when !KeyboardManager.NumLock:
                     ShellOutput.ScrollBy(ShellOutput.PageSize, prompt, buffer.ToString(), cursor);
                     break;
+
                 case ConsoleKey.PageDown:
                 case ConsoleKey.NumPad3 when !KeyboardManager.NumLock:
                     ShellOutput.ScrollBy(-ShellOutput.PageSize, prompt, buffer.ToString(), cursor);
                     break;
+
                 case ConsoleKey.Escape:
                     buffer.Clear();
                     cursor = 0;
@@ -178,6 +217,7 @@ public static class ShellLineEditor {
                     ResetCompletion(ref cycleBaseLine, ref lastCompletedLine, ref cycleItems, ref cycleIndex);
                     Redraw(prompt, buffer, cursor);
                     break;
+
                 default:
                     if (!char.IsControl(key.KeyChar)) {
                         buffer.Insert(cursor, key.KeyChar);
@@ -191,28 +231,35 @@ public static class ShellLineEditor {
         }
     }
 
-    private static bool TryGetCompletions(string line, int cursor, bool diskManagerMode, bool osMenuMode, out int tokenStart, out int tokenEnd, out List<string> completions) {
+    private static bool TryGetCompletions(
+        string line,
+        int cursor,
+        bool diskManagerMode,
+        bool osMenuMode,
+        out int tokenStart,
+        out int tokenEnd,
+        out List<string> completions
+    ) {
         FindTokenRange(line, cursor, out tokenStart, out tokenEnd);
         string token = line.Substring(tokenStart, tokenEnd - tokenStart);
+        string prefixBeforeToken = line.Substring(0, tokenStart).Trim();
         completions = new List<string>();
 
-        if (osMenuMode && string.Equals(line.Substring(0, tokenStart).Trim(), "timezone", StringComparison.OrdinalIgnoreCase)) {
-            for (int index = 0; index < OsTimeZoneCommands.Length; index++) {
-                if (OsTimeZoneCommands[index].StartsWith(token, StringComparison.OrdinalIgnoreCase)) {
-                    completions.Add(OsTimeZoneCommands[index] + " ");
-                }
-            }
+        if (!diskManagerMode && string.Equals(prefixBeforeToken, "display", StringComparison.OrdinalIgnoreCase)) {
+            AddMatchingKeywords(completions, OsDisplayCommands, token);
             return completions.Count > 0;
         }
 
-        if (line.Substring(0, tokenStart).Trim().Length == 0) {
-            string[] commands = diskManagerMode ? DiskManagerCommands : osMenuMode ? OsCommands : ShellCommands;
-            for (int index = 0; index < commands.Length; index++) {
-                if (commands[index].StartsWith(token, StringComparison.OrdinalIgnoreCase)) {
-                    completions.Add(commands[index] + " ");
-                }
+        if (osMenuMode) {
+            if (TryAddOsSubcommandCompletions(prefixBeforeToken, token, completions)) {
+                return true;
             }
-            if (token.Length > 0 && !diskManagerMode) {
+        }
+
+        if (prefixBeforeToken.Length == 0) {
+            string[] commands = diskManagerMode ? DiskManagerCommands : osMenuMode ? OsCommands : ShellCommands;
+            AddMatchingKeywords(completions, commands, token);
+            if (token.Length > 0 && !diskManagerMode && !osMenuMode) {
                 foreach (KeyValuePair<string, string> drive in YVolumeManager.GetDrives()) {
                     if (drive.Key.StartsWith(token, StringComparison.OrdinalIgnoreCase)) {
                         completions.Add(drive.Key + ":\\");
@@ -222,7 +269,7 @@ public static class ShellLineEditor {
             return completions.Count > 0;
         }
 
-        if (osMenuMode) {
+        if (osMenuMode && !string.Equals(prefixBeforeToken, "inspect", StringComparison.OrdinalIgnoreCase)) {
             return false;
         }
 
@@ -257,7 +304,17 @@ public static class ShellLineEditor {
         try {
             directories = YDirectory.GetDirectories(searchPath);
             files = YDirectory.GetFiles(searchPath);
-        } catch (Exception) {
+        } catch (IOException exception) {
+            _log?.Warning("ShellLineEditor", $"Completion scan failed for '{searchPath}': {exception.Message}");
+            return false;
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning("ShellLineEditor", $"Completion scan denied for '{searchPath}': {exception.Message}");
+            return false;
+        } catch (ArgumentException exception) {
+            _log?.Warning("ShellLineEditor", $"Completion path invalid '{searchPath}': {exception.Message}");
+            return false;
+        } catch (NotSupportedException exception) {
+            _log?.Warning("ShellLineEditor", $"Completion path unsupported '{searchPath}': {exception.Message}");
             return false;
         }
 
@@ -267,8 +324,49 @@ public static class ShellLineEditor {
         return completions.Count > 0;
     }
 
-    private static void AddPathCompletions(List<string> completions, string[] entries, string directoryPrefix,
-        string leafPrefix, char separator, char quote, bool hasClosingQuote, bool isDirectory, bool atLineEnd) {
+    private static bool TryAddOsSubcommandCompletions(string prefixBeforeToken, string token, List<string> completions) {
+        if (string.Equals(prefixBeforeToken, "timezone", StringComparison.OrdinalIgnoreCase)) {
+            AddMatchingKeywords(completions, OsTimeZoneCommands, token);
+            return completions.Count > 0;
+        }
+        if (string.Equals(prefixBeforeToken, "reg", StringComparison.OrdinalIgnoreCase)) {
+            AddMatchingKeywords(completions, OsRegCommands, token);
+            return completions.Count > 0;
+        }
+        if (string.Equals(prefixBeforeToken, "user", StringComparison.OrdinalIgnoreCase)) {
+            AddMatchingKeywords(completions, OsUserCommands, token);
+            return completions.Count > 0;
+        }
+        if (string.Equals(prefixBeforeToken, "wallpaper", StringComparison.OrdinalIgnoreCase)) {
+            AddMatchingKeywords(completions, OsWallpaperTargets, token);
+            return completions.Count > 0;
+        }
+        if (string.Equals(prefixBeforeToken, "display", StringComparison.OrdinalIgnoreCase)) {
+            AddMatchingKeywords(completions, OsDisplayCommands, token);
+            return completions.Count > 0;
+        }
+        return false;
+    }
+
+    private static void AddMatchingKeywords(List<string> completions, string[] keywords, string token) {
+        for (int index = 0; index < keywords.Length; index++) {
+            if (keywords[index].StartsWith(token, StringComparison.OrdinalIgnoreCase)) {
+                completions.Add(keywords[index] + " ");
+            }
+        }
+    }
+
+    private static void AddPathCompletions(
+        List<string> completions,
+        string[] entries,
+        string directoryPrefix,
+        string leafPrefix,
+        char separator,
+        char quote,
+        bool hasClosingQuote,
+        bool isDirectory,
+        bool atLineEnd
+    ) {
         for (int index = 0; index < entries.Length; index++) {
             string name = ExtractLeafName(entries[index]);
             if (name.StartsWith(".", StringComparison.Ordinal) && !leafPrefix.StartsWith(".", StringComparison.Ordinal)) {
@@ -363,11 +461,17 @@ public static class ShellLineEditor {
         cursor = buffer.Length;
     }
 
-    private static void ResetCompletion(ref string? cycleBaseLine, ref string? lastCompletedLine,
-        ref List<string>? cycleItems, ref int cycleIndex) {
+    private static void ResetCompletion(
+        ref string? cycleBaseLine,
+        ref string? lastCompletedLine,
+        ref List<string>? cycleItems,
+        ref int cycleIndex
+    ) {
         cycleBaseLine = null;
         lastCompletedLine = null;
         cycleItems = null;
         cycleIndex = -1;
     }
+
+    /* :: :: Methods :: END :: */
 }

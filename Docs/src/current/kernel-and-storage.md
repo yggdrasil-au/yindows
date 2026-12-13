@@ -1,0 +1,42 @@
+# Kernel, VFS, and Storage
+
+* **Status:** Current / Phase 1 Baseline
+* **Scope:** Layer 1 HAL, diagnostics, framebuffer mode arbitration, FAT VFS, and disk formatting
+* **Primary Source Paths:** `src/Kernel/Diagnostics/`, `src/Kernel/HAL/`, `src/Kernel/Display/`, `src/Kernel/Storage/`, `src/Kernel/Vfs/`, `src/Kernel/Network/`
+
+Layer 1 (`src/Kernel/`) provides hardware-facing services and storage abstractions without importing `PreOs`, `OS`, `UI`, or `Boot`.
+
+## Diagnostics (`IKernelLog`)
+
+`src/Kernel/Diagnostics/KernelLogger.cs` implements `IKernelLog` with three outputs:
+
+1. **Always-on serial sink**: Formats `[HH:mm:ss][LEVEL][Source] message` lines and writes them to `Cosmos.Kernel.System.Diagnostics.Log.WriteString`, appearing on QEMU `-serial stdio`.
+2. **Bounded in-memory ring buffer**: Retains the latest 512 structured `LogEntry` records (`GetRecentEntries`), inspectable from `PreOs` via `os klog`.
+3. **Optional console sink**: Forwards log lines to at most one attached `IKernelLogSink` (`PreOsConsoleLogSink` while `PreOs` owns the display).
+
+Catch blocks throughout the kernel log failures via `IKernelLog.Error` instead of calling `ShellOutput` directly or swallowing exceptions.
+
+## HAL and Display Ownership
+
+- **Clock (`src/Kernel/HAL/HardwareClock.cs`)**: Exposes UTC time (`DateTime.UtcNow`) through `IClock` for boot countdown timing, log timestamps, and OS time conversion.
+- **Power (`src/Kernel/HAL/PowerControl.cs`)**: Implements `IPowerService` around `Cosmos.Kernel.System.Power.Shutdown()`. If QEMU or firmware does not power off after `Shutdown()`, control returns to `BootCoordinator` to display a halt message and call `Kernel.Stop()`.
+- **Display Arbitration (`src/Kernel/Display/DisplayModeController.cs`)**: Owns exclusive access to the `1920x1080x32` Limine framebuffer (`DisplayOwnerMode`: `BootMenu`, `PreOsConsole`, `GraphicalCompositor`, `Halted`). It acquires `Canvas.GetFullScreen()` once and caches it for the lifetime of the boot, detaches `PreOsConsoleLogSink` before entering graphical mode, and drains `KeyboardManager` and `MouseManager` queues on every transition.
+
+## Storage and Disk Formatting (`DiskFormatter`)
+
+`src/Kernel/Storage/DiskFormatter.cs` handles MBR/GPT disk initialization, partition creation, FAT formatting, and sector-level disk wiping:
+
+- Only `fat` (`FatFilesystemType`) is registered and supported in Phase 1.
+- Blank fixed disks `>= 1 GiB` receive a `204,800`-sector (`100 MiB`) raw metadata partition (`YVMETA01`, MBR type `0xDA`, GPT type `7E6D4A31-6E59-4D53-9A61-594D45544131`) starting at sector `2048`, followed by a `2048`-sector-aligned FAT32 data partition (`0x0C` / `BasicDataPartitionType`).
+- Disks under `1 GiB` are classified as removable and never receive a metadata partition.
+
+## Volume Management and Hybrid VFS (`YVolumeManager` / `YindowsIO`)
+
+`src/Kernel/Vfs/YindowsIO.cs` mounts FAT partitions under `/Device/HarddiskVolumeN` and maps Windows-style drive names (`C:`, `D:`, ..., up to two-letter names controlled by `YVolumeManager.MaxDriveNameLength`), Unix paths (`/Projects`), and NT paths.
+
+Persistent drive-letter assignments use:
+
+1. The v3 raw `YVMETA01` metadata partition (`RegistryVersion = 3`, dual-copy header + records keyed by device/partition geometry).
+2. `/.metaDisk` marker files on FAT volumes larger than `500 MiB`, or smaller FAT volumes on removable disks.
+
+`SystemVolumeService` (`ISystemVolumeService`) resolves the writable system volume (`C:` or first writable mounted FAT volume) and reports read-only or diskless states to `OS` services without writing to read-only mounts such as `Build\assets.seed.img`.

@@ -1,0 +1,44 @@
+# Pre-OS Boot Menu and Shell
+
+* **Status:** Current / Phase 1 Baseline
+* **Scope:** Layer 2A boot countdown gate, maintenance shell, and DiskManager CLI
+* **Primary Source Paths:** `src/PreOs/BootMenu/`, `src/PreOs/Shell/`
+
+`src/PreOs/` is Layer 2A: an independent kernel-mode recovery and maintenance environment. It depends only on `Contracts` and `Kernel`, never on `UI`, `Boot`, or concrete `OS` classes. Optional OS commands receive `Contracts.OS` interfaces injected through `KernelServices`, so `PreOs` remains functional even when `C:` is unmounted or unformatted.
+
+## Boot Countdown Menu
+
+Because `Bootloader/limine.conf` sets `timeout: 0`, `src/PreOs/BootMenu/BootMenuController.cs` provides an in-kernel boot selection gate using wall-clock seconds from `IClock` (paced by `TimerManager.Wait(50)` when initialized):
+
+- Default timeout is `10` seconds (configurable via `HKLM\Boot\TimeoutSeconds` in `OsRegistry`).
+- Pressing `Enter` or `Spacebar` boots immediately into the graphical OS (`LockScreen`).
+- Pressing `P`, `Escape`, or `F8` cancels the countdown and enters `PreOsShell`.
+- Letting the countdown reach `0` boots into the graphical OS (`LockScreen`).
+
+## Pre-OS Maintenance Shell (`PreOsShell`)
+
+`PreOsShell` (`src/PreOs/Shell/PreOsShell.cs`) drives `ShellLineEditor` and `ShellOutput` (which maintains a logical scrollback buffer replayed by `RedrawAfterModeReturn()` when returning from graphical mode).
+
+### Filesystem and System Commands
+
+- Navigation and files: `ls`/`dir`, `cd`, `pwd`, `cat`/`type`, `tree`, `mkdir`, `rm`/`del`, `rmdir`, `write`
+- Volumes and diagnostics: `drives`, `space [drive:]` (runs `DiskSpaceQuery` via `AlarmManager` only while `PreOsShell` is active), `diskmanager`, `display [current | list | set <index|WxH|auto>]`, `clear`/`cls`, `halt`/`shutdown`
+
+`ListDirectory` inspects `FileInfo.Length` metadata directly rather than reading file contents into RAM.
+
+### `os` Submenu Commands
+
+When `Contracts.OS` services are wired, `PreOsShell` exposes OS management under `os`:
+
+- `os yindows` — transitions display ownership to `UiSessionHost` (`LockScreen`).
+- `os timezone list | current | set <index|ID>` — views or updates the active Windows timezone via `ITimeService`.
+- `os reg list [prefix] | get <key> | set <key> <type:value> | del <key>` — inspects and edits `OsRegistry` (`str`, `int`, `bool`).
+- `os user list | add <name> [password] | passwd <name> [newPassword] | del <name>` — manages local accounts via `IAccountService`.
+- `os wallpaper desktop|lock image <path> | color <#RRGGBB>` — configures Desktop and Lock Screen backgrounds.
+- `os display [current | list | set <index|WxH|auto>]` — inspects the active display driver (`IDisplayModes`), lists hardware modes, or selects and saves the preferred graphical OS resolution (`HKLM\System\Display\Width` / `Height`).
+- `os inspect <path>` — runs `IExecutableDispatcher` / `IExecutableFormatDetector` on a file and prints header and personality diagnostics.
+- `os klog [count]` — displays recent structured log entries from `IKernelLog`'s 512-entry ring buffer.
+
+## DiskManager CLI
+
+`src/PreOs/Shell/DiskManagerCli.cs` provides interactive partition and filesystem management (`list`, `info <disk#>`, `format`, `init <disk#>`, `reset <disk#>`, `wipe <disk#>`, `assign <disk#> <part#> <drive>`, `rescan`, `space`, `home`). Destructive operations require explicit typed confirmation naming the disk index, partition, or disk label.

@@ -1,0 +1,16 @@
+[book]
+title = "YggdrasilOS Documentation"
+authors = ["samarixum"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "../Build/docs"
+create-missing = false
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+
+[output.html.search]
+enable = true

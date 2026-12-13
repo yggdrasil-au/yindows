@@ -1,13 +1,12 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Text;
-using Cosmos.Kernel.HAL.Interfaces.Devices;
-using Cosmos.Kernel.HAL.Vfs;
+using Cosmos.Kernel.HAL.Devices.Storage;
 using Cosmos.Kernel.System.Storage;
-using Cosmos.Kernel.System.Vfs;
-using yggdrasilKernel.Storage;
-using yggdrasilKernel.Vfs;
-using yggdrasilKernel;
+using Cosmos.Kernel.System.FileSystem;
+using yggdrasilKernel.Kernel.Storage;
+using yggdrasilKernel.Kernel.Vfs;
 
 namespace yggdrasilKernel.PreOs.Shell;
 
@@ -205,7 +204,7 @@ public static class DiskManagerCli {
 
     public static void ListVolumes() {
         IReadOnlyDictionary<string, string> drives = YVolumeManager.GetDrives();
-            ShellOutput.WriteLine("\n--- Mounted Volumes and Drive Names ---");
+        ShellOutput.WriteLine("\n--- Mounted Volumes and Drive Names ---");
         ShellOutput.WriteLine("Drive  Total Size   Free Space       VFS Mount Path");
         ShellOutput.WriteLine("-----  -----------  ---------------  -----------------------");
 
@@ -679,7 +678,7 @@ public static class DiskManagerCli {
     }
 
     private static Partition? FindMountedPartition(string mountPoint) {
-        IReadOnlyList<VfsManager.VfsMount> mounts = VfsManager.Mounts;
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
         for (int index = 0; index < mounts.Count; index++) {
             if (string.Equals(mounts[index].MountPoint, mountPoint, StringComparison.OrdinalIgnoreCase)) {
                 return mounts[index].Partition;

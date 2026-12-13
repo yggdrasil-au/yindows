@@ -1,24 +1,89 @@
+#nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
-using yggdrasilKernel.Storage;
-using yggdrasilKernel.Vfs;
-using yggdrasilKernel;
+using System.IO;
 using System.Runtime.InteropServices;
-using yggdrasilKernel.OS;
+using System.Text;
+using yggdrasilKernel.Contracts.Boot;
+using yggdrasilKernel.Contracts.Kernel;
+using yggdrasilKernel.Contracts.OS;
+using yggdrasilKernel.Kernel.Vfs;
 
 namespace yggdrasilKernel.PreOs.Shell;
 
-public enum PreOsShellRequest {
-    None,
-    LaunchYindows,
-    StopKernel,
-}
+public sealed class PreOsShell : IPreOsHost {
+    private const string DesktopRegistryPrefix = @"HKLM\System\Desktop";
+    private const string LockScreenRegistryPrefix = @"HKLM\System\LockScreen";
+    private const string DisplayWidthRegistryKey = @"HKLM\System\Display\Width";
+    private const string DisplayHeightRegistryKey = @"HKLM\System\Display\Height";
+    private const int DefaultKlogCount = 32;
+    private const int MaxKlogCount = 512;
 
-public sealed class PreOsShell {
+    private readonly IKernelLog? _log;
+    private readonly ITimeService? _timeService;
+    private readonly IRegistryService? _registryService;
+    private readonly IAccountService? _accountService;
+    private readonly IExecutableDispatcher? _executableDispatcher;
+    private readonly IFileSystemService _fileSystem;
+    private readonly PreOsConsoleLogSink? _consoleLogSink;
+    private readonly IDisplayModeController? _displayMode;
+
+    private bool _isActive;
     private bool _isDiskManagerMode;
     private bool _isOsMenuMode;
 
-    public PreOsShellRequest Run(bool kernelStopped) {
+    /* :: :: Constructors :: START :: */
+
+    public PreOsShell(
+        IKernelLog? log = null,
+        ITimeService? timeService = null,
+        IRegistryService? registryService = null,
+        IAccountService? accountService = null,
+        IExecutableDispatcher? executableDispatcher = null,
+        IFileSystemService? fileSystemService = null,
+        PreOsConsoleLogSink? consoleLogSink = null,
+        IDisplayModeController? displayModeController = null
+    ) {
+        _log = log;
+        _timeService = timeService;
+        _registryService = registryService;
+        _accountService = accountService;
+        _executableDispatcher = executableDispatcher;
+        _fileSystem = fileSystemService ?? new YFileSystemService();
+        _consoleLogSink = consoleLogSink;
+        _displayMode = displayModeController;
+    }
+
+    /* :: :: Constructors :: END :: */
+    // //
+    /* :: :: IPreOsHost :: START :: */
+
+    public void OnEnter() {
+        _isActive = true;
+        DiskSpaceQuery.ConfigureLog(_log);
+        DiskSpaceQuery.SetShellActive(true);
+        ShellLineEditor.ConfigureLog(_log);
+        if (_consoleLogSink is not null) {
+            _consoleLogSink.IsActive = true;
+        }
+    }
+
+    public void OnExit() {
+        _isActive = false;
+        _isDiskManagerMode = false;
+        _isOsMenuMode = false;
+        DiskSpaceQuery.SetShellActive(false);
+        if (_consoleLogSink is not null) {
+            _consoleLogSink.IsActive = false;
+        }
+    }
+
+    public PreOsAction Step(bool kernelStopped) {
+        if (!_isActive) {
+            OnEnter();
+        }
+
         DiskSpaceQuery.PumpCompleted();
 
         if (_isDiskManagerMode) {
@@ -26,7 +91,7 @@ public sealed class PreOsShell {
             if (!string.IsNullOrWhiteSpace(diskManagerInput)) {
                 _isDiskManagerMode = DiskManagerCli.ExecuteCommand(diskManagerInput);
             }
-            return PreOsShellRequest.None;
+            return PreOsAction.None;
         }
 
         if (_isOsMenuMode) {
@@ -36,13 +101,13 @@ public sealed class PreOsShell {
 
         string input = ShellLineEditor.ReadLine($"{YDirectory.GetCurrentDirectory()}> ");
         if (string.IsNullOrWhiteSpace(input)) {
-            return PreOsShellRequest.None;
+            return PreOsAction.None;
         }
 
         string trimmed = input.Trim();
         if (IsDirectDriveSwitch(trimmed)) {
             ChangeDirectory(trimmed);
-            return PreOsShellRequest.None;
+            return PreOsAction.None;
         }
 
         int separator = trimmed.IndexOf(' ');
@@ -51,85 +116,707 @@ public sealed class PreOsShell {
 
         switch (command) {
             case "dev":
-                //ShellOutput.WriteLine("OS Version = " + Environment.OSVersion);
                 ShellOutput.WriteLine("Is Windows = " + RuntimeInformation.IsOSPlatform(OSPlatform.Windows));
                 ShellOutput.WriteLine("Is Linux = " + RuntimeInformation.IsOSPlatform(OSPlatform.Linux));
                 ShellOutput.WriteLine("Is macOS = " + RuntimeInformation.IsOSPlatform(OSPlatform.OSX));
                 ShellOutput.WriteLine("Stopped = " + kernelStopped);
                 break;
+
             case "help":
                 PrintHelp();
                 break;
+
             case "clear":
             case "cls":
                 ShellOutput.Clear();
                 break;
-            case "exit":
-                string confirmation = ShellLineEditor.ReadLine("Are you sure you want to exit? (y/n): ");
-                if (confirmation.Trim().ToLowerInvariant() == "y") {
-                    ShellOutput.WriteLine("Exiting the shell...");
-                    return PreOsShellRequest.StopKernel;
+
+            case "exit": {
+                string confirmation = ShellLineEditor.ReadLine("Are you sure you want to shut down? (y/n): ");
+                if (string.Equals(confirmation.Trim(), "y", StringComparison.OrdinalIgnoreCase)) {
+                    ShellOutput.WriteLine("Shutting down system...");
+                    return PreOsAction.Shutdown;
                 }
                 break;
+            }
+
             case "halt":
             case "shutdown":
-                ShellOutput.WriteLine("Halting system...");
-                return PreOsShellRequest.StopKernel;
+                ShellOutput.WriteLine("Shutting down system...");
+                return PreOsAction.Shutdown;
+
             case "pwd":
                 ShellOutput.WriteLine(YDirectory.GetCurrentDirectory());
                 break;
+
             case "drives":
                 DiskManagerCli.ListVolumes();
                 break;
+
             case "space":
                 DiskSpaceQuery.Start(arguments);
                 break;
+
             case "diskmanager":
             case "diskmgmt":
             case "diskpart":
                 _isDiskManagerMode = true;
                 DiskManagerCli.PrintBanner();
                 break;
+
             case "ls":
             case "dir":
                 ListDirectory(string.IsNullOrEmpty(arguments) ? YDirectory.GetCurrentDirectory() : arguments);
                 break;
+
             case "cd":
                 ChangeDirectory(arguments);
                 break;
+
             case "cat":
             case "type":
                 CatFile(arguments);
                 break;
+
             case "tree":
                 PrintTree(string.IsNullOrEmpty(arguments) ? YDirectory.GetCurrentDirectory() : arguments);
                 break;
+
             case "mkdir":
                 CreateDirectory(arguments);
                 break;
+
             case "rm":
             case "del":
                 DeleteFile(arguments);
                 break;
+
             case "rmdir":
                 DeleteDirectory(arguments);
                 break;
+
             case "write":
                 WriteFile(arguments);
                 break;
+
             case "testwrite":
                 TestWrite();
                 break;
+
             case "os":
-                _isOsMenuMode = true;
+                if (string.IsNullOrWhiteSpace(arguments)) {
+                    _isOsMenuMode = true;
+                    break;
+                }
+                return ExecuteOsCommand(arguments);
+
+            case "display":
+                ExecuteDisplayCommand(arguments);
                 break;
+
             default:
                 ShellOutput.WriteLine($"\"{command}\" is not a valid command. Type 'help' for commands.");
                 break;
         }
 
-        return PreOsShellRequest.None;
+        return PreOsAction.None;
     }
+
+    /* :: :: IPreOsHost :: END :: */
+    // //
+    /* :: :: OS Submenu Commands :: START :: */
+
+    private PreOsAction ExecuteOsCommand(string input) {
+        if (string.IsNullOrWhiteSpace(input)) {
+            return PreOsAction.None;
+        }
+
+        string trimmed = input.Trim();
+        int separator = trimmed.IndexOf(' ');
+        string command = (separator < 0 ? trimmed : trimmed.Substring(0, separator)).ToLowerInvariant();
+        string arguments = separator < 0 ? string.Empty : trimmed.Substring(separator + 1).Trim();
+
+        switch (command) {
+            case "help":
+            case "?":
+                PrintOsHelp();
+                break;
+
+            case "back":
+            case "exit":
+            case "quit":
+                _isOsMenuMode = false;
+                break;
+
+            case "yindows":
+                _isOsMenuMode = false;
+                return PreOsAction.LaunchGraphicalOs;
+
+            case "timezone":
+                ExecuteTimeZoneCommand(arguments);
+                break;
+
+            case "reg":
+                ExecuteRegistryCommand(arguments);
+                break;
+
+            case "user":
+                ExecuteUserCommand(arguments);
+                break;
+
+            case "wallpaper":
+                ExecuteWallpaperCommand(arguments);
+                break;
+
+            case "display":
+                ExecuteDisplayCommand(arguments);
+                break;
+
+            case "inspect":
+                ExecuteInspectCommand(arguments);
+                break;
+
+            case "klog":
+                ExecuteKernelLogCommand(arguments);
+                break;
+
+            case "clear":
+            case "cls":
+                ShellOutput.Clear();
+                break;
+
+            default:
+                ShellOutput.WriteLine($"\"{command}\" is not an OS command. Type 'help' for OS commands.");
+                break;
+        }
+
+        return PreOsAction.None;
+    }
+
+    private static void PrintOsHelp() {
+        ShellOutput.WriteLine("OS commands:");
+        ShellOutput.WriteLine("  help                                        Show OS commands");
+        ShellOutput.WriteLine("  back                                        Return to the main shell");
+        ShellOutput.WriteLine("  yindows                                     Launch the graphical OS");
+        ShellOutput.WriteLine("  timezone list | current | set <index|ID>    Inspect or select timezone");
+        ShellOutput.WriteLine("  reg list [prefix]                           List registry entries");
+        ShellOutput.WriteLine("  reg get <key>                               Read a registry value");
+        ShellOutput.WriteLine("  reg set <key> <str|int|bool>:<value>        Set a registry value and save");
+        ShellOutput.WriteLine("  reg del <key>                               Delete a registry key and save");
+        ShellOutput.WriteLine("  user list                                   List local user accounts");
+        ShellOutput.WriteLine("  user add <name> [password]                  Create a local user account");
+        ShellOutput.WriteLine("  user passwd <name> [newPassword]            Set or clear an account password");
+        ShellOutput.WriteLine("  user del <name>                             Delete a local user account");
+        ShellOutput.WriteLine("  wallpaper desktop|lock image <path>         Set background image path");
+        ShellOutput.WriteLine("  wallpaper desktop|lock color <#RRGGBB>      Set solid background color");
+        ShellOutput.WriteLine("  display [list | current | set <idx|WxH|auto>]  Inspect or choose display resolution");
+        ShellOutput.WriteLine("  inspect <path>                              Inspect executable binary header");
+        ShellOutput.WriteLine("  klog [count]                                Show recent kernel log entries");
+        ShellOutput.WriteLine("  clear                                       Clear the shell output");
+    }
+
+    private void ExecuteTimeZoneCommand(string arguments) {
+        if (_timeService is null) {
+            ShellOutput.WriteLine("Time service is unavailable.");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(arguments) || string.Equals(arguments, "list", StringComparison.OrdinalIgnoreCase)) {
+            IReadOnlyList<TimeZoneSummary> zones = _timeService.GetAvailableTimeZones();
+            ShellOutput.WriteLine($"Available timezones ({zones.Count}):");
+            for (int index = 0; index < zones.Count; index++) {
+                TimeZoneSummary zone = zones[index];
+                ShellOutput.WriteLine($"  {index + 1,3}. {zone.Id} - {zone.DisplayName}");
+            }
+            ShellOutput.WriteLine($"Current: {_timeService.CurrentTimeZoneId}");
+            return;
+        }
+
+        if (string.Equals(arguments, "current", StringComparison.OrdinalIgnoreCase)) {
+            DateTime utcNow = _timeService.GetUtcNow();
+            DateTime localNow = _timeService.GetLocalNow();
+            ShellOutput.WriteLine($"Timezone  : {_timeService.CurrentTimeZoneId} ({_timeService.CurrentTimeZoneDisplayName})");
+            ShellOutput.WriteLine($"Local time: {FormatDateTime(localNow)}");
+            ShellOutput.WriteLine($"UTC time  : {FormatDateTime(utcNow)}");
+            return;
+        }
+
+        const string setPrefix = "set ";
+        if (!arguments.StartsWith(setPrefix, StringComparison.OrdinalIgnoreCase)) {
+            ShellOutput.WriteLine("Usage: timezone list | current | set <index or quoted Windows ID>");
+            return;
+        }
+
+        string selection = Unquote(arguments.Substring(setPrefix.Length).Trim());
+        if (selection.Length == 0) {
+            ShellOutput.WriteLine("Specify a timezone index or Windows timezone ID.");
+            return;
+        }
+
+        bool updated;
+        string error;
+        if (int.TryParse(selection, NumberStyles.Integer, CultureInfo.InvariantCulture, out int zoneNumber)) {
+            updated = _timeService.TrySetTimeZoneByIndex(zoneNumber, out error);
+        } else {
+            updated = _timeService.TrySetTimeZone(selection, out error);
+        }
+
+        if (updated) {
+            ShellOutput.WriteLine($"Timezone set to {_timeService.CurrentTimeZoneId} ({_timeService.CurrentTimeZoneDisplayName}).");
+        } else {
+            ShellOutput.WriteLine($"Failed to set timezone: {error}");
+        }
+    }
+
+    private void ExecuteRegistryCommand(string arguments) {
+        if (_registryService is null) {
+            ShellOutput.WriteLine("Registry service is unavailable.");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(arguments)) {
+            ShellOutput.WriteLine("Usage: reg list [prefix] | get <key> | set <key> <type:value> | del <key>");
+            return;
+        }
+
+        SplitFirstToken(arguments, out string subcommandRaw, out string rest);
+        string subcommand = subcommandRaw.ToLowerInvariant();
+
+        switch (subcommand) {
+            case "list": {
+                string? prefix = string.IsNullOrWhiteSpace(rest) ? null : Unquote(rest.Trim());
+                IReadOnlyList<RegistryEntry> entries = _registryService.ListEntries(prefix);
+                string modeTag = _registryService.IsVolatileFallback ? " [volatile]" : string.Empty;
+                ShellOutput.WriteLine($"Registry entries ({entries.Count}, seq={_registryService.Sequence}{modeTag}):");
+                for (int index = 0; index < entries.Count; index++) {
+                    RegistryEntry entry = entries[index];
+                    ShellOutput.WriteLine($"  {entry.Key} = {FormatRegistryType(entry.ValueType)}:{entry.RawValue}");
+                }
+                break;
+            }
+
+            case "get": {
+                string key = Unquote(rest.Trim());
+                if (key.Length == 0) {
+                    ShellOutput.WriteLine("Usage: reg get <key>");
+                    return;
+                }
+                if (_registryService.TryGetEntry(key, out RegistryEntry? entry) && entry is not null) {
+                    ShellOutput.WriteLine($"{entry.Key} = {FormatRegistryType(entry.ValueType)}:{entry.RawValue}");
+                } else {
+                    ShellOutput.WriteLine($"Registry key not found: {key}");
+                }
+                break;
+            }
+
+            case "set": {
+                if (string.IsNullOrWhiteSpace(rest)) {
+                    ShellOutput.WriteLine("Usage: reg set <key> <str|int|bool>:<value>");
+                    return;
+                }
+                SplitFirstToken(rest, out string keyRaw, out string typedValueRaw);
+                string key = Unquote(keyRaw);
+                string typedValue = Unquote(typedValueRaw.Trim());
+                int colonIndex = typedValue.IndexOf(':');
+                if (key.Length == 0 || colonIndex <= 0) {
+                    ShellOutput.WriteLine("Usage: reg set <key> <str|int|bool>:<value>");
+                    return;
+                }
+
+                string valueType = typedValue.Substring(0, colonIndex).Trim().ToLowerInvariant();
+                string rawValue = Unquote(typedValue.Substring(colonIndex + 1));
+
+                if (valueType == "str" || valueType == "string") {
+                    _registryService.SetString(key, rawValue);
+                } else if (valueType == "int" || valueType == "int32") {
+                    if (!int.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int intValue)) {
+                        ShellOutput.WriteLine($"Invalid int value '{rawValue}'.");
+                        return;
+                    }
+                    _registryService.SetInt(key, intValue);
+                } else if (valueType == "bool" || valueType == "boolean") {
+                    if (!TryParseBoolValue(rawValue, out bool boolValue)) {
+                        ShellOutput.WriteLine($"Invalid bool value '{rawValue}'. Expected true or false.");
+                        return;
+                    }
+                    _registryService.SetBool(key, boolValue);
+                } else {
+                    ShellOutput.WriteLine($"Unknown registry value type '{valueType}'. Use str, int, or bool.");
+                    return;
+                }
+
+                bool saved = _registryService.Save();
+                ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                    ? $"Updated '{key}' and saved registry."
+                    : $"Updated '{key}' in volatile memory (disk save unavailable).");
+                break;
+            }
+
+            case "del": {
+                string key = Unquote(rest.Trim());
+                if (key.Length == 0) {
+                    ShellOutput.WriteLine("Usage: reg del <key>");
+                    return;
+                }
+                if (!_registryService.DeleteKey(key)) {
+                    ShellOutput.WriteLine($"Registry key not found: {key}");
+                    return;
+                }
+                bool saved = _registryService.Save();
+                ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                    ? $"Deleted '{key}' and saved registry."
+                    : $"Deleted '{key}' from volatile memory.");
+                break;
+            }
+
+            default:
+                ShellOutput.WriteLine("Usage: reg list [prefix] | get <key> | set <key> <type:value> | del <key>");
+                break;
+        }
+    }
+
+    private void ExecuteUserCommand(string arguments) {
+        if (_accountService is null) {
+            ShellOutput.WriteLine("Account service is unavailable.");
+            return;
+        }
+
+        string[] parts = SplitArgs(arguments);
+        if (parts.Length == 0) {
+            ShellOutput.WriteLine("Usage: user list | add <name> [password] | passwd <name> [newPassword] | del <name>");
+            return;
+        }
+
+        string subcommand = parts[0].ToLowerInvariant();
+        switch (subcommand) {
+            case "list": {
+                IReadOnlyList<UserAccount> accounts = _accountService.ListAccounts();
+                string modeTag = _accountService.IsVolatileFallback ? " [volatile]" : string.Empty;
+                ShellOutput.WriteLine($"Local accounts ({accounts.Count}{modeTag}):");
+                for (int index = 0; index < accounts.Count; index++) {
+                    UserAccount account = accounts[index];
+                    string passwordState = account.HasPassword ? "Password" : "NoPassword";
+                    ShellOutput.WriteLine(
+                        $"  {account.Username,-16} Level={account.PrivilegeLevel,-8} "
+                        + $"Interactive={account.IsInteractive,-5} Auth={passwordState,-10} Id={account.AccountId}"
+                    );
+                }
+                break;
+            }
+
+            case "add": {
+                if (parts.Length < 2 || string.IsNullOrWhiteSpace(parts[1])) {
+                    ShellOutput.WriteLine("Usage: user add <name> [password]");
+                    return;
+                }
+                string username = parts[1];
+                string? password = parts.Length >= 3 ? parts[2] : null;
+                if (!_accountService.CreateAccount(username, password, PrivilegeLevel.Standard, true, out string error)) {
+                    ShellOutput.WriteLine($"Failed to create account '{username}': {error}");
+                    return;
+                }
+                bool saved = _accountService.Save();
+                ShellOutput.WriteLine(saved && !_accountService.IsVolatileFallback
+                    ? $"Account '{username}' created and saved."
+                    : $"Account '{username}' created in volatile memory.");
+                break;
+            }
+
+            case "passwd": {
+                if (parts.Length < 2 || string.IsNullOrWhiteSpace(parts[1])) {
+                    ShellOutput.WriteLine("Usage: user passwd <name> [newPassword]");
+                    return;
+                }
+                string username = parts[1];
+                string? newPassword = parts.Length >= 3 ? parts[2] : null;
+                if (!_accountService.SetPassword(username, newPassword, out string error)) {
+                    ShellOutput.WriteLine($"Failed to update password for '{username}': {error}");
+                    return;
+                }
+                bool saved = _accountService.Save();
+                string actionText = string.IsNullOrEmpty(newPassword) ? "cleared" : "updated";
+                ShellOutput.WriteLine(saved && !_accountService.IsVolatileFallback
+                    ? $"Password {actionText} for '{username}' and saved."
+                    : $"Password {actionText} for '{username}' in volatile memory.");
+                break;
+            }
+
+            case "del": {
+                if (parts.Length < 2 || string.IsNullOrWhiteSpace(parts[1])) {
+                    ShellOutput.WriteLine("Usage: user del <name>");
+                    return;
+                }
+                string username = parts[1];
+                if (!_accountService.DeleteAccount(username, out string error)) {
+                    ShellOutput.WriteLine($"Failed to delete account '{username}': {error}");
+                    return;
+                }
+                bool saved = _accountService.Save();
+                ShellOutput.WriteLine(saved && !_accountService.IsVolatileFallback
+                    ? $"Account '{username}' deleted and saved."
+                    : $"Account '{username}' deleted in volatile memory.");
+                break;
+            }
+
+            default:
+                ShellOutput.WriteLine("Usage: user list | add <name> [password] | passwd <name> [newPassword] | del <name>");
+                break;
+        }
+    }
+
+    private void ExecuteWallpaperCommand(string arguments) {
+        if (_registryService is null) {
+            ShellOutput.WriteLine("Registry service is unavailable.");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(arguments) || string.Equals(arguments, "show", StringComparison.OrdinalIgnoreCase)) {
+            PrintWallpaperStatus("Desktop", DesktopRegistryPrefix);
+            PrintWallpaperStatus("LockScreen", LockScreenRegistryPrefix);
+            return;
+        }
+
+        SplitFirstToken(arguments, out string targetRaw, out string actionRest);
+        string target = targetRaw.ToLowerInvariant();
+        string? registryPrefix = target switch {
+            "desktop" => DesktopRegistryPrefix,
+            "lock" => LockScreenRegistryPrefix,
+            _ => null,
+        };
+
+        if (registryPrefix is null || string.IsNullOrWhiteSpace(actionRest)) {
+            ShellOutput.WriteLine("Usage: wallpaper desktop|lock image <path> | color <#RRGGBB>");
+            return;
+        }
+
+        SplitFirstToken(actionRest, out string modeRaw, out string valueRest);
+        string mode = modeRaw.ToLowerInvariant();
+        string value = Unquote(valueRest.Trim());
+
+        if (mode == "image") {
+            if (value.Length == 0) {
+                ShellOutput.WriteLine("Specify an image path.");
+                return;
+            }
+
+            _registryService.SetString($@"{registryPrefix}\BackgroundMode", "Image");
+            _registryService.SetString($@"{registryPrefix}\WallpaperPath", value);
+            bool saved = _registryService.Save();
+
+            if (!_fileSystem.FileExists(value)) {
+                ShellOutput.WriteLine($"Note: '{value}' does not currently exist; graphical mode will use fallback if absent.");
+            }
+            ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                ? $"Updated {target} wallpaper image to '{value}' and saved."
+                : $"Updated {target} wallpaper image to '{value}' in volatile memory.");
+            return;
+        }
+
+        if (mode == "color") {
+            if (!TryNormalizeHexColor(value, out string normalizedColor)) {
+                ShellOutput.WriteLine($"Invalid hex color '{value}'. Expected #RRGGBB.");
+                return;
+            }
+
+            _registryService.SetString($@"{registryPrefix}\BackgroundMode", "SolidColor");
+            _registryService.SetString($@"{registryPrefix}\BackgroundColor", normalizedColor);
+            bool saved = _registryService.Save();
+
+            ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                ? $"Updated {target} background color to {normalizedColor} and saved."
+                : $"Updated {target} background color to {normalizedColor} in volatile memory.");
+            return;
+        }
+
+        ShellOutput.WriteLine("Usage: wallpaper desktop|lock image <path> | color <#RRGGBB>");
+    }
+
+    private void PrintWallpaperStatus(string label, string prefix) {
+        if (_registryService is null) {
+            return;
+        }
+        string mode = _registryService.GetString($@"{prefix}\BackgroundMode", "Image");
+        string color = _registryService.GetString($@"{prefix}\BackgroundColor", "#005A9E");
+        string path = _registryService.GetString($@"{prefix}\WallpaperPath", string.Empty);
+        ShellOutput.WriteLine($"{label,-10}: Mode={mode}, Color={color}, Path={path}");
+    }
+
+    private void ExecuteInspectCommand(string arguments) {
+        if (_executableDispatcher is null) {
+            ShellOutput.WriteLine("Executable dispatcher is unavailable.");
+            return;
+        }
+
+        string path = Unquote(arguments.Trim());
+        if (path.Length == 0) {
+            ShellOutput.WriteLine("Usage: inspect <path>");
+            return;
+        }
+
+        ExecutionDispatchResult result = _executableDispatcher.Dispatch(path);
+        ExecutableProbeInfo probe = result.ProbeInfo;
+
+        ShellOutput.WriteLine($"Path        : {probe.Path}");
+        ShellOutput.WriteLine($"Format      : {probe.Format}");
+        ShellOutput.WriteLine($"Architecture: {probe.TargetArchitecture}");
+        ShellOutput.WriteLine($"Subsystem   : {probe.SubsystemHint}");
+        ShellOutput.WriteLine($"ValidHeader : {probe.IsValidHeader}");
+        ShellOutput.WriteLine($"Personality : {result.PersonalityName}");
+        ShellOutput.WriteLine($"Status      : {result.Status}");
+        ShellOutput.WriteLine($"Handled     : {result.Handled}");
+        ShellOutput.WriteLine($"Probe Detail: {probe.DiagnosticMessage}");
+        ShellOutput.WriteLine($"Result Msg  : {result.Message}");
+    }
+
+    private void ExecuteKernelLogCommand(string arguments) {
+        if (_log is null) {
+            ShellOutput.WriteLine("Kernel log is unavailable.");
+            return;
+        }
+
+        int count = DefaultKlogCount;
+        if (!string.IsNullOrWhiteSpace(arguments)) {
+            if (!int.TryParse(arguments.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out count) || count <= 0) {
+                ShellOutput.WriteLine("Usage: klog [count]");
+                return;
+            }
+            if (count > MaxKlogCount) {
+                count = MaxKlogCount;
+            }
+        }
+
+        IReadOnlyList<LogEntry> entries = _log.GetRecentEntries(count);
+        if (entries.Count == 0) {
+            ShellOutput.WriteLine("Kernel log is empty.");
+            return;
+        }
+
+        ShellOutput.WriteLine($"Recent kernel log entries ({entries.Count}):");
+        for (int index = 0; index < entries.Count; index++) {
+            ShellOutput.WriteLine(FormatLogEntry(entries[index]));
+        }
+    }
+
+    private void ExecuteDisplayCommand(string arguments) {
+        if (_displayMode is null) {
+            ShellOutput.WriteLine("Display mode controller is unavailable.");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(arguments)
+            || string.Equals(arguments, "current", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(arguments, "info", StringComparison.OrdinalIgnoreCase)) {
+            PrintDisplayStatus();
+            return;
+        }
+
+        if (string.Equals(arguments, "list", StringComparison.OrdinalIgnoreCase)) {
+            PrintDisplayModes();
+            return;
+        }
+
+        SplitFirstToken(arguments, out string subcommand, out string rest);
+        if (string.Equals(subcommand, "set", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(rest)) {
+            SetDisplayResolution(rest.Trim());
+            return;
+        }
+
+        ShellOutput.WriteLine("Usage: display [current | list | set <index | WxH | auto>]");
+    }
+
+    private void PrintDisplayStatus() {
+        if (_displayMode is null) {
+            return;
+        }
+
+        DisplayInfo info = _displayMode.GetDisplayInfo();
+        string targetText = info.PreferredWidth.HasValue && info.PreferredHeight.HasValue
+            ? $"{info.PreferredWidth.Value}x{info.PreferredHeight.Value}"
+            : "Auto (firmware/driver default)";
+
+        ShellOutput.WriteLine($"Driver         : {info.DriverName} ({info.DeviceName})");
+        ShellOutput.WriteLine($"Current Mode   : {info.Width}x{info.Height}x{info.BitsPerPixel}");
+        ShellOutput.WriteLine($"Mode Switching : {(info.SupportsModeSwitching ? "Supported (runtime)" : "Not supported (firmware GOP/EDID only)")}");
+        ShellOutput.WriteLine($"Graphical Mode : {targetText}");
+        if (!info.SupportsModeSwitching) {
+            ShellOutput.WriteLine("Tip: In VirtualBox, set Graphics Controller to VMSVGA to change resolution from PreOS.");
+        }
+    }
+
+    private void PrintDisplayModes() {
+        if (_displayMode is null) {
+            return;
+        }
+
+        DisplayInfo info = _displayMode.GetDisplayInfo();
+        IReadOnlyList<DisplayResolution> modes = _displayMode.GetAvailableResolutions();
+        ShellOutput.WriteLine($"Available display modes ({modes.Count}) via {info.DriverName}:");
+        for (int index = 0; index < modes.Count; index++) {
+            DisplayResolution mode = modes[index];
+            bool isCurrent = mode.Width == info.Width && mode.Height == info.Height;
+            bool isPreferred = info.PreferredWidth == mode.Width && info.PreferredHeight == mode.Height;
+            string marker = isPreferred ? " [selected]" : isCurrent ? " [current]" : string.Empty;
+            ShellOutput.WriteLine($"  {index + 1,2}. {mode.Width}x{mode.Height} ({mode.BitsPerPixel}-bit){marker}");
+        }
+        ShellOutput.WriteLine("Use 'display set <index>', 'display set <WIDTHxHEIGHT>' (e.g. 2560x1440), or 'display set auto'.");
+    }
+
+    private void SetDisplayResolution(string target) {
+        if (_displayMode is null) {
+            return;
+        }
+
+        if (string.Equals(target, "auto", StringComparison.OrdinalIgnoreCase)) {
+            _displayMode.ClearPreferredResolution();
+            if (_registryService is not null) {
+                _registryService.DeleteKey(DisplayWidthRegistryKey);
+                _registryService.DeleteKey(DisplayHeightRegistryKey);
+                bool saved = _registryService.Save();
+                ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                    ? "Reset graphical resolution to automatic default and saved."
+                    : "Reset graphical resolution to automatic default in volatile memory.");
+            } else {
+                ShellOutput.WriteLine("Reset graphical resolution to automatic default.");
+            }
+            return;
+        }
+
+        int width;
+        int height;
+        IReadOnlyList<DisplayResolution> modes = _displayMode.GetAvailableResolutions();
+        if (int.TryParse(target, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index)) {
+            if (index < 1 || index > modes.Count) {
+                ShellOutput.WriteLine($"Mode index {index} is out of range (1..{modes.Count}).");
+                return;
+            }
+            DisplayResolution chosen = modes[index - 1];
+            width = chosen.Width;
+            height = chosen.Height;
+        } else if (!DisplayResolution.TryParse(target, out width, out height)) {
+            ShellOutput.WriteLine($"Invalid resolution '{target}'. Expected <index>, <WIDTHxHEIGHT> (e.g. 1920x1080), or 'auto'.");
+            return;
+        }
+
+        if (!_displayMode.TrySelectResolution(width, height, out string message)) {
+            ShellOutput.WriteLine(message);
+            return;
+        }
+
+        if (_registryService is not null) {
+            _registryService.SetInt(DisplayWidthRegistryKey, width);
+            _registryService.SetInt(DisplayHeightRegistryKey, height);
+            bool saved = _registryService.Save();
+            ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                ? $"{message} Saved to registry."
+                : $"{message} Stored in volatile memory.");
+        } else {
+            ShellOutput.WriteLine(message);
+        }
+    }
+
+    /* :: :: OS Submenu Commands :: END :: */
+    // //
+    /* :: :: File & Shell Commands :: START :: */
 
     private static void PrintHelp() {
         ShellOutput.WriteLine("Standard commands:");
@@ -146,112 +833,10 @@ public sealed class PreOsShell {
         ShellOutput.WriteLine("  space [drive:]         Scan and report free space in the background");
         ShellOutput.WriteLine("  diskmanager            Open the interactive disk manager");
         ShellOutput.WriteLine("  testwrite              Create sample files on C:");
-        ShellOutput.WriteLine("  os                     Open OS settings and actions");
+        ShellOutput.WriteLine("  display [args]         Inspect or choose graphical display resolution");
+        ShellOutput.WriteLine("  os [command]           Open OS settings submenu or run an OS command");
+        ShellOutput.WriteLine("  shutdown / halt        Shut down the system");
         ShellOutput.WriteLine("  clear / cls            Clear the screen");
-    }
-
-    private PreOsShellRequest ExecuteOsCommand(string input) {
-        if (string.IsNullOrWhiteSpace(input)) {
-            return PreOsShellRequest.None;
-        }
-
-        string trimmed = input.Trim();
-        int separator = trimmed.IndexOf(' ');
-        string command = (separator < 0 ? trimmed : trimmed.Substring(0, separator)).ToLowerInvariant();
-        string arguments = separator < 0 ? string.Empty : trimmed.Substring(separator + 1).Trim();
-
-        switch (command) {
-            case "help":
-            case "?":
-                PrintOsHelp();
-                break;
-            case "back":
-            case "exit":
-            case "quit":
-                _isOsMenuMode = false;
-                break;
-            case "yindows":
-                _isOsMenuMode = false;
-                return PreOsShellRequest.LaunchYindows;
-            case "timezone":
-                ExecuteTimeZoneCommand(arguments);
-                break;
-            case "clear":
-            case "cls":
-                ShellOutput.Clear();
-                break;
-            default:
-                ShellOutput.WriteLine($"\"{command}\" is not an OS command. Type 'help' for OS commands.");
-                break;
-        }
-
-        return PreOsShellRequest.None;
-    }
-
-    private static void PrintOsHelp() {
-        ShellOutput.WriteLine("OS commands:");
-        ShellOutput.WriteLine("  help                         Show OS commands");
-        ShellOutput.WriteLine("  back                         Return to the main shell");
-        ShellOutput.WriteLine("  yindows                      Launch the Yindows GUI");
-        ShellOutput.WriteLine("  timezone list                List available timezones");
-        ShellOutput.WriteLine("  timezone current             Show the selected timezone");
-        ShellOutput.WriteLine("  timezone set <index or ID>   Select a timezone");
-        ShellOutput.WriteLine("  clear                        Clear the shell output");
-    }
-
-    private static void ExecuteTimeZoneCommand(string arguments) {
-        if (string.IsNullOrWhiteSpace(arguments) || string.Equals(arguments, "list", StringComparison.OrdinalIgnoreCase)) {
-            PrintTimeZones();
-            return;
-        }
-
-        if (string.Equals(arguments, "current", StringComparison.OrdinalIgnoreCase)) {
-            ShellOutput.WriteLine($"Timezone: {TimeZones.CurrentId} ({TimeZones.CurrentDisplayName})");
-            return;
-        }
-
-        const string setPrefix = "set ";
-        if (!arguments.StartsWith(setPrefix, StringComparison.OrdinalIgnoreCase)) {
-            ShellOutput.WriteLine("Usage: timezone list | current | set <index or quoted Windows ID>");
-            return;
-        }
-
-        string selection = Unquote(arguments.Substring(setPrefix.Length).Trim());
-        if (selection.Length == 0) {
-            ShellOutput.WriteLine("Specify a timezone index or Windows timezone ID.");
-            return;
-        }
-
-        string selectedId;
-        if (int.TryParse(selection, NumberStyles.Integer, CultureInfo.InvariantCulture, out int zoneNumber)) {
-            if (zoneNumber < 1 || zoneNumber > TimeZones.Count) {
-                ShellOutput.WriteLine($"Timezone index must be between 1 and {TimeZones.Count}.");
-                return;
-            }
-            selectedId = TimeZones.GetAt(zoneNumber - 1).Id;
-        } else {
-            selectedId = selection;
-        }
-
-        if (!TimeZones.TrySetCurrent(selectedId)) {
-            ShellOutput.WriteLine($"Unknown Windows timezone ID: {selectedId}");
-            return;
-        }
-
-        if (TimeZoneSettings.TrySaveCurrent(out string error)) {
-            ShellOutput.WriteLine($"Timezone set to {TimeZones.CurrentId} and saved.");
-        } else {
-            ShellOutput.WriteLine($"Timezone set to {TimeZones.CurrentId} for this boot; it could not be saved: {error}");
-        }
-    }
-
-    private static void PrintTimeZones() {
-        ShellOutput.WriteLine($"Available timezones ({TimeZones.Count}):");
-        for (int index = 0; index < TimeZones.Count; index++) {
-            TimeZoneDefinition timeZone = TimeZones.GetAt(index);
-            ShellOutput.WriteLine($"  {index + 1,3}. {timeZone.Id} - {timeZone.DisplayName}");
-        }
-        ShellOutput.WriteLine($"Current: {TimeZones.CurrentId}");
     }
 
     private static bool IsDirectDriveSwitch(string path) {
@@ -265,7 +850,7 @@ public sealed class PreOsShell {
         return suffix.Length == 0 || (suffix.Length == 1 && (suffix[0] == '\\' || suffix[0] == '/'));
     }
 
-    private static void ChangeDirectory(string target) {
+    private void ChangeDirectory(string target) {
         if (string.IsNullOrWhiteSpace(target)) {
             ShellOutput.WriteLine(YDirectory.GetCurrentDirectory());
             return;
@@ -304,100 +889,143 @@ public sealed class PreOsShell {
 
         try {
             YDirectory.SetCurrentDirectory(target);
-        } catch (Exception exception) {
+        } catch (IOException exception) {
+            _log?.Warning("PreOsShell", $"cd '{target}' failed: {exception.Message}");
+            ShellOutput.WriteLine($"cd error: {exception.Message}");
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning("PreOsShell", $"cd '{target}' denied: {exception.Message}");
+            ShellOutput.WriteLine($"cd error: {exception.Message}");
+        } catch (ArgumentException exception) {
+            _log?.Warning("PreOsShell", $"cd '{target}' invalid: {exception.Message}");
             ShellOutput.WriteLine($"cd error: {exception.Message}");
         }
     }
 
-    private static void ListDirectory(string path) {
+    private void ListDirectory(string path) {
         path = Unquote(path);
-        if (!YDirectory.Exists(path)) {
+        if (!_fileSystem.DirectoryExists(path)) {
             ShellOutput.WriteLine($"Directory not found: {path}");
             return;
         }
 
         ShellOutput.WriteLine($"\n Directory of {YPath.ToWindowsDisplay(path)}\n");
-        string[] directories = YDirectory.GetDirectories(path);
-        string[] files = YDirectory.GetFiles(path);
+        string[] directories = _fileSystem.GetDirectories(path);
+        string[] files = _fileSystem.GetFiles(path);
         for (int index = 0; index < directories.Length; index++) {
             ShellOutput.WriteLine($"  <DIR>          {ExtractLeafName(directories[index])}");
         }
         for (int index = 0; index < files.Length; index++) {
             ulong size = 0;
             try {
-                size = (ulong)YFile.ReadAllBytes(files[index]).Length;
-            } catch (Exception) {
+                long fileLength = _fileSystem.GetFileLength(files[index]);
+                size = fileLength > 0 ? (ulong)fileLength : 0UL;
+            } catch (IOException exception) {
+                _log?.Warning("PreOsShell", $"Could not stat '{files[index]}': {exception.Message}");
+            } catch (UnauthorizedAccessException exception) {
+                _log?.Warning("PreOsShell", $"Could not stat '{files[index]}': {exception.Message}");
+            } catch (ArgumentException exception) {
+                _log?.Warning("PreOsShell", $"Could not stat '{files[index]}': {exception.Message}");
+            } catch (NotSupportedException exception) {
+                _log?.Warning("PreOsShell", $"Could not stat '{files[index]}': {exception.Message}");
             }
             ShellOutput.WriteLine($"  {YVolumeManager.FormatSize(size),-13} {ExtractLeafName(files[index])}");
         }
         ShellOutput.WriteLine($"\n  {files.Length} File(s), {directories.Length} Dir(s)\n");
     }
 
-    private static void CatFile(string path) {
+    private void CatFile(string path) {
         if (string.IsNullOrWhiteSpace(path)) {
             ShellOutput.WriteLine("Usage: cat <file>");
             return;
         }
         path = Unquote(path);
-        if (!YFile.Exists(path)) {
+        if (!_fileSystem.FileExists(path)) {
             ShellOutput.WriteLine($"File not found: {path}");
             return;
         }
         try {
-            ShellOutput.WriteLine(YFile.ReadAllText(path));
-        } catch (Exception exception) {
+            ShellOutput.WriteLine(_fileSystem.ReadAllText(path));
+        } catch (IOException exception) {
+            _log?.Warning("PreOsShell", $"cat '{path}' failed: {exception.Message}");
+            ShellOutput.WriteLine($"cat error: {exception.Message}");
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning("PreOsShell", $"cat '{path}' denied: {exception.Message}");
+            ShellOutput.WriteLine($"cat error: {exception.Message}");
+        } catch (ArgumentException exception) {
+            _log?.Warning("PreOsShell", $"cat '{path}' invalid: {exception.Message}");
             ShellOutput.WriteLine($"cat error: {exception.Message}");
         }
     }
 
-    private static void CreateDirectory(string path) {
+    private void CreateDirectory(string path) {
         if (string.IsNullOrWhiteSpace(path)) {
             ShellOutput.WriteLine("Usage: mkdir <directory>");
             return;
         }
         path = Unquote(path);
         try {
-            YDirectory.CreateDirectory(path);
-        } catch (Exception exception) {
+            _fileSystem.EnsureDirectory(path);
+        } catch (IOException exception) {
+            _log?.Warning("PreOsShell", $"mkdir '{path}' failed: {exception.Message}");
+            ShellOutput.WriteLine($"mkdir error: {exception.Message}");
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning("PreOsShell", $"mkdir '{path}' denied: {exception.Message}");
+            ShellOutput.WriteLine($"mkdir error: {exception.Message}");
+        } catch (ArgumentException exception) {
+            _log?.Warning("PreOsShell", $"mkdir '{path}' invalid: {exception.Message}");
             ShellOutput.WriteLine($"mkdir error: {exception.Message}");
         }
     }
 
-    private static void DeleteFile(string path) {
+    private void DeleteFile(string path) {
         if (string.IsNullOrWhiteSpace(path)) {
             ShellOutput.WriteLine("Usage: rm <file>");
             return;
         }
         path = Unquote(path);
-        if (!YFile.Exists(path)) {
+        if (!_fileSystem.FileExists(path)) {
             ShellOutput.WriteLine($"File not found: {path}");
             return;
         }
         try {
-            YFile.Delete(path);
-        } catch (Exception exception) {
+            _fileSystem.DeleteFile(path);
+        } catch (IOException exception) {
+            _log?.Warning("PreOsShell", $"rm '{path}' failed: {exception.Message}");
+            ShellOutput.WriteLine($"rm error: {exception.Message}");
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning("PreOsShell", $"rm '{path}' denied: {exception.Message}");
+            ShellOutput.WriteLine($"rm error: {exception.Message}");
+        } catch (ArgumentException exception) {
+            _log?.Warning("PreOsShell", $"rm '{path}' invalid: {exception.Message}");
             ShellOutput.WriteLine($"rm error: {exception.Message}");
         }
     }
 
-    private static void DeleteDirectory(string path) {
+    private void DeleteDirectory(string path) {
         if (string.IsNullOrWhiteSpace(path)) {
             ShellOutput.WriteLine("Usage: rmdir <directory>");
             return;
         }
         path = Unquote(path);
-        if (!YDirectory.Exists(path)) {
+        if (!_fileSystem.DirectoryExists(path)) {
             ShellOutput.WriteLine($"Directory not found: {path}");
             return;
         }
         try {
             YDirectory.Delete(path, recursive: true);
-        } catch (Exception exception) {
+        } catch (IOException exception) {
+            _log?.Warning("PreOsShell", $"rmdir '{path}' failed: {exception.Message}");
+            ShellOutput.WriteLine($"rmdir error: {exception.Message}");
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning("PreOsShell", $"rmdir '{path}' denied: {exception.Message}");
+            ShellOutput.WriteLine($"rmdir error: {exception.Message}");
+        } catch (ArgumentException exception) {
+            _log?.Warning("PreOsShell", $"rmdir '{path}' invalid: {exception.Message}");
             ShellOutput.WriteLine($"rmdir error: {exception.Message}");
         }
     }
 
-    private static void WriteFile(string arguments) {
+    private void WriteFile(string arguments) {
         string path;
         string content;
         if (arguments.Length > 0 && (arguments[0] == '"' || arguments[0] == '\'')) {
@@ -423,15 +1051,22 @@ public sealed class PreOsShell {
             return;
         }
         try {
-            YFile.WriteAllText(path, content);
+            _fileSystem.WriteAllText(path, content);
             ShellOutput.WriteLine($"Wrote {content.Length} characters to {YPath.ToWindowsDisplay(path)}");
-        } catch (Exception exception) {
+        } catch (IOException exception) {
+            _log?.Warning("PreOsShell", $"write '{path}' failed: {exception.Message}");
+            ShellOutput.WriteLine($"write error: {exception.Message}");
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning("PreOsShell", $"write '{path}' denied: {exception.Message}");
+            ShellOutput.WriteLine($"write error: {exception.Message}");
+        } catch (ArgumentException exception) {
+            _log?.Warning("PreOsShell", $"write '{path}' invalid: {exception.Message}");
             ShellOutput.WriteLine($"write error: {exception.Message}");
         }
     }
 
-    private static void PrintTree(string path) {
-        if (!YDirectory.Exists(path)) {
+    private void PrintTree(string path) {
+        if (!_fileSystem.DirectoryExists(path)) {
             ShellOutput.WriteLine($"Directory not found: {path}");
             return;
         }
@@ -439,13 +1074,13 @@ public sealed class PreOsShell {
         PrintTreeRecursive(path, string.Empty, 0);
     }
 
-    private static void PrintTreeRecursive(string currentPath, string indent, int depth) {
+    private void PrintTreeRecursive(string currentPath, string indent, int depth) {
         if (depth >= 16) {
             return;
         }
 
-        string[] directories = YDirectory.GetDirectories(currentPath);
-        string[] files = YDirectory.GetFiles(currentPath);
+        string[] directories = _fileSystem.GetDirectories(currentPath);
+        string[] files = _fileSystem.GetFiles(currentPath);
         int itemCount = directories.Length + files.Length;
         int itemIndex = 0;
         for (int index = 0; index < directories.Length; index++) {
@@ -458,6 +1093,34 @@ public sealed class PreOsShell {
             ShellOutput.WriteLine($"{indent}{(isLast ? "\\---" : "+---")}{ExtractLeafName(files[index])}");
         }
     }
+
+    private void TestWrite() {
+        if (!YVolumeManager.TryGetVolumePath('C', out string cMount)) {
+            ShellOutput.WriteLine("C: is not mounted.");
+            return;
+        }
+        try {
+            _fileSystem.EnsureDirectory(@"C:\System\Logs/DeepFolder\Sub");
+            _fileSystem.WriteAllText(@"C:\welcome.txt", "Welcome to Yindows on C!");
+            ShellOutput.WriteLine("Windows: " + _fileSystem.ReadAllText(@"C:\welcome.txt"));
+            ShellOutput.WriteLine("Forward: " + _fileSystem.ReadAllText("C:/welcome.txt"));
+            ShellOutput.WriteLine("Mixed: " + _fileSystem.ReadAllText(@"C:/System/Logs\..\..\welcome.txt"));
+            ShellOutput.WriteLine("NT: " + _fileSystem.ReadAllText($"{cMount}/welcome.txt"));
+        } catch (IOException exception) {
+            _log?.Warning("PreOsShell", $"testwrite failed: {exception.Message}");
+            ShellOutput.WriteLine($"testwrite error: {exception.Message}");
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning("PreOsShell", $"testwrite denied: {exception.Message}");
+            ShellOutput.WriteLine($"testwrite error: {exception.Message}");
+        } catch (ArgumentException exception) {
+            _log?.Warning("PreOsShell", $"testwrite invalid: {exception.Message}");
+            ShellOutput.WriteLine($"testwrite error: {exception.Message}");
+        }
+    }
+
+    /* :: :: File & Shell Commands :: END :: */
+    // //
+    /* :: :: Helpers :: START :: */
 
     private static string ExtractLeafName(string path) {
         string trimmed = path.TrimEnd('\\', '/');
@@ -472,20 +1135,116 @@ public sealed class PreOsShell {
         return value;
     }
 
-    private static void TestWrite() {
-        if (!YVolumeManager.TryGetVolumePath('C', out _)) {
-            ShellOutput.WriteLine("C: is not mounted.");
+    private static void SplitFirstToken(string input, out string firstToken, out string remainder) {
+        string trimmed = input.Trim();
+        if (trimmed.Length == 0) {
+            firstToken = string.Empty;
+            remainder = string.Empty;
             return;
         }
-        try {
-            YDirectory.CreateDirectory(@"C:\System\Logs/DeepFolder\Sub");
-            YFile.WriteAllText(@"C:\welcome.txt", "Welcome to Yindows on C!");
-            ShellOutput.WriteLine("Windows: " + YFile.ReadAllText(@"C:\welcome.txt"));
-            ShellOutput.WriteLine("Unix: " + YFile.ReadAllText("/c/welcome.txt"));
-            ShellOutput.WriteLine("Mixed: " + YFile.ReadAllText(@"C:/System/Logs\..\..\welcome.txt"));
-            ShellOutput.WriteLine("NT: " + YFile.ReadAllText("/Device/HarddiskVolume1/welcome.txt"));
-        } catch (Exception exception) {
-            ShellOutput.WriteLine($"testwrite error: {exception.Message}");
+
+        char quote = '\0';
+        for (int index = 0; index < trimmed.Length; index++) {
+            char character = trimmed[index];
+            if ((character == '"' || character == '\'') && (quote == '\0' || quote == character)) {
+                quote = quote == '\0' ? character : '\0';
+            } else if (char.IsWhiteSpace(character) && quote == '\0') {
+                firstToken = trimmed.Substring(0, index);
+                remainder = trimmed.Substring(index + 1).TrimStart();
+                return;
+            }
         }
+
+        firstToken = trimmed;
+        remainder = string.Empty;
     }
+
+    private static string[] SplitArgs(string input) {
+        List<string> arguments = new();
+        StringBuilder current = new();
+        char quote = '\0';
+        bool hasToken = false;
+
+        for (int index = 0; index < input.Length; index++) {
+            char character = input[index];
+            if ((character == '"' || character == '\'') && (quote == '\0' || quote == character)) {
+                quote = quote == '\0' ? character : '\0';
+                hasToken = true;
+            } else if (char.IsWhiteSpace(character) && quote == '\0') {
+                if (hasToken || current.Length > 0) {
+                    arguments.Add(current.ToString());
+                    current.Clear();
+                    hasToken = false;
+                }
+            } else {
+                current.Append(character);
+                hasToken = true;
+            }
+        }
+
+        if (hasToken || current.Length > 0) {
+            arguments.Add(current.ToString());
+        }
+        return arguments.ToArray();
+    }
+
+    private static string FormatRegistryType(RegistryValueType valueType) {
+        return valueType switch {
+            RegistryValueType.String => "str",
+            RegistryValueType.Int32 => "int",
+            RegistryValueType.Boolean => "bool",
+            _ => "str",
+        };
+    }
+
+    private static bool TryParseBoolValue(string value, out bool parsed) {
+        if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "1", StringComparison.Ordinal)) {
+            parsed = true;
+            return true;
+        }
+        if (string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "0", StringComparison.Ordinal)) {
+            parsed = false;
+            return true;
+        }
+        parsed = false;
+        return false;
+    }
+
+    private static bool TryNormalizeHexColor(string input, out string normalized) {
+        normalized = string.Empty;
+        if (input.Length != 7 || input[0] != '#') {
+            return false;
+        }
+        for (int index = 1; index < input.Length; index++) {
+            char ch = input[index];
+            bool isHex = (ch >= '0' && ch <= '9')
+                || (ch >= 'A' && ch <= 'F')
+                || (ch >= 'a' && ch <= 'f');
+            if (!isHex) {
+                return false;
+            }
+        }
+        normalized = input.ToUpperInvariant();
+        return true;
+    }
+
+    private static string FormatDateTime(DateTime value) {
+        return $"{value.Year:D4}-{value.Month:D2}-{value.Day:D2} {value.Hour:D2}:{value.Minute:D2}:{value.Second:D2}";
+    }
+
+    private static string FormatLogEntry(LogEntry entry) {
+        string levelText = entry.Level switch {
+            LogLevel.Debug => "DEBUG",
+            LogLevel.Info => "INFO",
+            LogLevel.Warning => "WARN",
+            LogLevel.Error => "ERROR",
+            _ => "INFO",
+        };
+        DateTime t = entry.TimestampUtc;
+        return $"[{t.Hour:D2}:{t.Minute:D2}:{t.Second:D2}][{levelText}][{entry.Source}] {entry.Message}";
+    }
+
+    /* :: :: Helpers :: END :: */
 }

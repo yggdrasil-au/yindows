@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>disable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <LangVersion>latest</LangVersion>
+        <IsPackable>false</IsPackable>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+        <PackageReference Include="xunit.v3" Version="3.2.2" />
+        <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Compile Include="..\..\src\Contracts\**\*.cs" Link="Linked\Contracts\%(RecursiveDir)%(Filename)%(Extension)" />
+        <Compile Include="..\..\src\OS\Paths\OsPaths.cs" Link="Linked\OS\Paths\OsPaths.cs" />
+        <Compile Include="..\..\src\OS\Registry\RegistryDocument.cs" Link="Linked\OS\Registry\RegistryDocument.cs" />
+        <Compile Include="..\..\src\OS\Registry\OsRegistryService.cs" Link="Linked\OS\Registry\OsRegistryService.cs" />
+        <Compile Include="..\..\src\OS\Accounts\ManagedCrypto.cs" Link="Linked\OS\Accounts\ManagedCrypto.cs" />
+        <Compile Include="..\..\src\OS\Accounts\AccountStoreSerializer.cs" Link="Linked\OS\Accounts\AccountStoreSerializer.cs" />
+        <Compile Include="..\..\src\OS\Accounts\AccountService.cs" Link="Linked\OS\Accounts\AccountService.cs" />
+        <Compile Include="..\..\src\OS\Time\TimeZones.cs" Link="Linked\OS\Time\TimeZones.cs" />
+        <Compile Include="..\..\src\OS\Time\TimeZoneCatalog.Generated.cs" Link="Linked\OS\Time\TimeZoneCatalog.Generated.cs" />
+        <Compile Include="..\..\src\OS\Time\TimeService.cs" Link="Linked\OS\Time\TimeService.cs" />
+        <Compile Include="..\..\src\OS\Execution\BinaryHeaderDetector.cs" Link="Linked\OS\Execution\BinaryHeaderDetector.cs" />
+        <Compile Include="..\..\src\OS\Execution\OsPersonalities.cs" Link="Linked\OS\Execution\OsPersonalities.cs" />
+        <Compile Include="..\..\src\UI\Core\LayoutPrimitives.cs" Link="Linked\UI\Core\LayoutPrimitives.cs" />
+        <Compile Include="..\..\src\UI\Core\FallbackAssets.cs" Link="Linked\UI\Core\FallbackAssets.cs" />
+    </ItemGroup>
+
+</Project>

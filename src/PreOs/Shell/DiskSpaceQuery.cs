@@ -1,12 +1,12 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
-using Cosmos.Kernel.HAL.Vfs;
+using System.IO;
 using Cosmos.Kernel.System.Diagnostics;
-using Cosmos.Kernel.System.Timer;
-using Cosmos.Kernel.System.Vfs;
-using yggdrasilKernel.Storage;
-using yggdrasilKernel.Vfs;
-using yggdrasilKernel;
+using Cosmos.Kernel.System.Timers;
+using Cosmos.Kernel.System.FileSystem;
+using yggdrasilKernel.Contracts.Kernel;
+using yggdrasilKernel.Kernel.Vfs;
 
 namespace yggdrasilKernel.PreOs.Shell;
 
@@ -14,8 +14,24 @@ public static class DiskSpaceQuery {
     private static bool _isRunning;
     private static volatile bool _hasCompleted;
     private static List<string>? _completedLines;
+    private static IKernelLog? _log;
+    private static bool _isShellActive = true;
+
+    /* :: :: Methods :: START :: */
+
+    public static void ConfigureLog(IKernelLog? log) {
+        _log = log;
+    }
+
+    public static void SetShellActive(bool active) {
+        _isShellActive = active;
+    }
 
     public static bool Start(string? driveArgument = null) {
+        if (!_isShellActive) {
+            return false;
+        }
+
         if (_isRunning) {
             ShellOutput.WriteLine("A free-space scan is already running.");
             return false;
@@ -46,7 +62,7 @@ public static class DiskSpaceQuery {
     }
 
     public static void PumpCompleted(string? prompt = null, string? input = null, int cursor = 0) {
-        if (!_hasCompleted) {
+        if (!_isShellActive || !_hasCompleted) {
             return;
         }
 
@@ -93,26 +109,42 @@ public static class DiskSpaceQuery {
             try {
                 if (VfsManager.TryStatFs(volume.MountPoint, out VfsStatFs stats)) {
                     ulong totalBytes = stats.Blocks * stats.BlockSize;
-                    ulong freeBytes = stats.Bavail * stats.BlockSize;
+                    ulong freeBytes = stats.AvailableBlocks * stats.BlockSize;
                     ulong usedBytes = totalBytes >= freeBytes ? totalBytes - freeBytes : 0;
                     double usedPercent = totalBytes > 0 ? (double)usedBytes * 100.0 / totalBytes : 0;
-                    lines.Add($"{volume.Letter}: total {YVolumeManager.FormatSize(totalBytes)}, " +
-                        $"used {YVolumeManager.FormatSize(usedBytes)}, free {YVolumeManager.FormatSize(freeBytes)} " +
-                        $"({usedPercent:0.0}% used)");
+                    lines.Add($"{volume.Letter}: total {YVolumeManager.FormatSize(totalBytes)}, "
+                        + $"used {YVolumeManager.FormatSize(usedBytes)}, free {YVolumeManager.FormatSize(freeBytes)} "
+                        + $"({usedPercent:0.0}% used)");
                 } else {
                     lines.Add($"{volume.Letter}: could not read filesystem statistics at {volume.MountPoint}.");
                 }
-            } catch (Exception exception) {
-                Log.WriteString("[DiskSpaceQuery] StatFs failed: ");
-                Log.WriteString(exception.Message);
-                Log.WriteString("\n");
-                lines.Add($"{volume.Letter}: free-space scan failed: {exception.Message}");
+            } catch (IOException exception) {
+                LogScanError(volume, exception.Message, lines);
+            } catch (UnauthorizedAccessException exception) {
+                LogScanError(volume, exception.Message, lines);
+            } catch (InvalidOperationException exception) {
+                LogScanError(volume, exception.Message, lines);
+            } catch (NotSupportedException exception) {
+                LogScanError(volume, exception.Message, lines);
+            } catch (ArgumentException exception) {
+                LogScanError(volume, exception.Message, lines);
             }
         }
 
         _completedLines = lines;
         _hasCompleted = true;
     }
+
+    private static void LogScanError(VolumeRequest volume, string message, List<string> lines) {
+        if (_log is not null) {
+            _log.Error("DiskSpaceQuery", $"StatFs failed for {volume.Letter}: {message}");
+        } else {
+            Log.WriteString($"[DiskSpaceQuery] StatFs failed for {volume.Letter}: {message}\n");
+        }
+        lines.Add($"{volume.Letter}: free-space scan failed: {message}");
+    }
+
+    /* :: :: Methods :: END :: */
 
     private readonly struct VolumeRequest {
         public VolumeRequest(string letter, string mountPoint) {

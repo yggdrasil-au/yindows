@@ -1,0 +1,45 @@
+# Summary
+
+[Introduction](./introduction.md)
+
+# Part I — Current Implementation
+
+- [System Overview](./current/overview.md)
+- [Build and Run](./current/build-and-run.md)
+- [Kernel, VFS, and Storage](./current/kernel-and-storage.md)
+- [Pre-OS Boot Menu and Shell](./current/preos.md)
+- [OS Services (Registry, Accounts, Time, Execution)](./current/os-services.md)
+- [Graphical Shell and Compositor](./current/ui-shell.md)
+
+# Part II — Active Implementation
+
+- [Active Work Overview](./active/README.md)
+- [Phase 1 Milestone Tracker](./active/phase-1-tracker.md)
+- [Asset Staging and Fallbacks](./active/asset-staging-and-fallbacks.md)
+
+# Part III — Architecture & Contracts
+
+- [Layered Dependency Model](./architecture/layered-dependency-model.md)
+- [Boot and Session Lifecycle](./architecture/boot-and-session-lifecycle.md)
+- [Disk Layout and Assets](./architecture/disk-layout-and-assets.md)
+- [Registry and Local Accounts](./architecture/registry-and-accounts.md)
+- [UI Compositor and Isolated Screens](./architecture/ui-compositor-and-screens.md)
+- [Execution-Layer Boundaries](./architecture/execution-layer-boundaries.md)
+- [Architecture Decision Records](./architecture/adr/README.md)
+  - [ADR-0001: Layered Kernel Architecture](./architecture/adr/0001-layered-kernel-architecture.md)
+
+# Part IV — Concepts, Ideas & Potential Goals
+
+- [Long-Term Roadmap and Goals](./concepts/roadmap-and-goals.md)
+- [Native Installer and Package Ownership](./concepts/native-installer-and-ownership.md)
+- [Foreign-OS Compatibility Sandboxes](./concepts/foreign-os-compatibility-sandboxes.md)
+- [Privilege Isolation and Syscall Boundaries](./concepts/privilege-isolation-and-syscalls.md)
+- [Ideas Backlog](./concepts/ideas-backlog.md)
+
+# Part V — Governance & Specifications
+
+- [Documentation Lifecycle and Drift Policy](./specs/doc-lifecycle-and-drift-policy.md)
+- [Coding Standards](./specs/coding-standards.md)
+- [EGM Specification Index](./specs/egm/README.md)
+  - [Phase 1: Modular Foundation & Minimal Windows 10 Visual Shell (RFC)](./specs/egm/phase-1/concepts-brief.md)
+  - [Phase 1: Formal Design Specification](./specs/egm/phase-1/design-spec.md)

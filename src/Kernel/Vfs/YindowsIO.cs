@@ -1,16 +1,16 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using Cosmos.Kernel.HAL.Interfaces.Devices;
-using Cosmos.Kernel.HAL.Vfs;
+using Cosmos.Kernel.HAL.Devices.Storage;
 using Cosmos.Kernel.System.Storage;
-using Cosmos.Kernel.System.Vfs;
-using yggdrasilKernel.PreOs.Shell;
-using yggdrasilKernel.Storage;
+using Cosmos.Kernel.System.FileSystem;
+using yggdrasilKernel.Contracts.Kernel;
+using yggdrasilKernel.Kernel.Storage;
 
-namespace yggdrasilKernel.Vfs;
+namespace yggdrasilKernel.Kernel.Vfs;
 
 public static class YVolumeManager {
     public const int MaxDriveNameLength = 2;
@@ -24,17 +24,51 @@ public static class YVolumeManager {
     private static readonly int RegistryCopySectors = (RegistryHeaderSize + MaximumRegistryRecords * RegistryRecordSize + 511) / 512;
     private const string RegistryMagic = "YVMETA01";
     private const string RegistryFileName = "/.metaDisk";
+    private const string SeedManifestFileName = "/.yggdrasil-seed-manifest.txt";
 
     private static readonly Dictionary<string, string> _driveLinks = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, string> _currentDirectories = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> _readOnlyMounts = new(StringComparer.OrdinalIgnoreCase);
     private static Partition? _metadataPartition;
+    private static IKernelLog? _log;
 
     public static string CurrentDrive { get; private set; } = "C";
+
+    public static void ConfigureLog(IKernelLog? log) {
+        _log = log;
+    }
+
+    private static void LogMessage(LogLevel level, string message) {
+        if (_log is not null) {
+            _log.Log(level, "YVolumeManager", message);
+            return;
+        }
+        Cosmos.Kernel.System.Diagnostics.Log.WriteString($"[YVolumeManager] {message}\n");
+    }
+
+    public static bool IsMountReadOnly(string mountPoint) {
+        string normalized = mountPoint.TrimEnd('/');
+        if (_readOnlyMounts.Contains(normalized)) {
+            return true;
+        }
+        try {
+            if (File.Exists(normalized + SeedManifestFileName)) {
+                _readOnlyMounts.Add(normalized);
+                return true;
+            }
+        } catch (UnauthorizedAccessException) {
+            _readOnlyMounts.Add(normalized);
+            return true;
+        } catch (IOException exception) {
+            LogMessage(LogLevel.Debug, $"Seed manifest check on {normalized} failed: {exception.Message}");
+        }
+        return false;
+    }
 
     public static void InitializeStorage() {
         IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
         if (devices.Count == 0) {
-            ShellOutput.WriteLine("No storage devices found.");
+            LogMessage(LogLevel.Warning, "No storage devices found.");
             return;
         }
 
@@ -47,7 +81,7 @@ public static class YVolumeManager {
 
             bool removable = IsRemovableDevice(device);
             if (removable) {
-                ShellOutput.WriteLine($"{device.Name}: under 1 GiB; treating as removable and not creating a metadata partition.");
+                LogMessage(LogLevel.Info, $"{device.Name}: under 1 GiB; treating as removable and not creating a metadata partition.");
             }
 
             bool initialized = DiskFormatter.TryInitializeDisk(device, !removable && _metadataPartition is null,
@@ -57,12 +91,12 @@ public static class YVolumeManager {
                 InitializeMetadataPartition(metadata);
             }
             if (!initialized) {
-                ShellOutput.WriteLine($"{device.Name}: no partitions initialized; disk is not blank, unsupported, or too small.");
+                LogMessage(LogLevel.Warning, $"{device.Name}: no partitions initialized; disk is not blank, unsupported, or too small.");
                 continue;
             }
 
             if (data is not null && !DiskFormatter.TryFormatNewVolume(data)) {
-                ShellOutput.WriteLine($"{device.Name}: formatting the new data partition failed.");
+                LogMessage(LogLevel.Error, $"{device.Name}: formatting the new data partition failed.");
             }
         }
 
@@ -85,7 +119,7 @@ public static class YVolumeManager {
         }
 
         if (_metadataPartition is null) {
-            ShellOutput.WriteLine("No fixed-disk metadata partition is available; drive letters may not be persistent.");
+            LogMessage(LogLevel.Warning, "No fixed-disk metadata partition is available; drive letters may not be persistent.");
         }
 
         List<Partition> volumes = new();
@@ -112,13 +146,13 @@ public static class YVolumeManager {
             Partition partition = volumes[index];
             string mountPath = $"/Device/HarddiskVolume{volumeNumber++}";
             mountPaths.Add(mountPath);
-            if (!VfsManager.TryMount(DiskFormatter.FatFilesystemName, partition, MountFlags.None, mountPath, out VfsManager.VfsMount? mount)) {
-                ShellOutput.WriteLine($"Mount failed for {partition.Name} at {mountPath}; it was not formatted.");
+            if (!VfsManager.TryMount(DiskFormatter.FatFilesystemName, partition, MountFlags.None, mountPath, out VfsMount? mount)) {
+                LogMessage(LogLevel.Warning, $"Mount failed for {partition.Name} at {mountPath}; it was not formatted.");
                 continue;
             }
 
             mounted[index] = true;
-            ShellOutput.WriteLine($"Mounted {partition.Name} at {mount.MountPoint}");
+            LogMessage(LogLevel.Info, $"Mounted {partition.Name} at {mount.MountPoint}");
         }
 
         List<DriveRecord> fileRecords = ReadRegistryFiles(mountPaths, mounted, volumes);
@@ -138,12 +172,12 @@ public static class YVolumeManager {
                 continue;
             }
             if (driveName.Length == 0) {
-                ShellOutput.WriteLine($"Skipping {volumes[index].Name}: no drive letters remain.");
+                LogMessage(LogLevel.Warning, $"Skipping {volumes[index].Name}: no drive letters remain.");
                 continue;
             }
 
             AssignDriveLetter(driveName, mountPaths[index]);
-            ShellOutput.WriteLine($"{driveName}:\\ -> {mountPaths[index]} ({volumes[index].Name})");
+            LogMessage(LogLevel.Info, $"{driveName}:\\ -> {mountPaths[index]} ({volumes[index].Name})");
         }
 
         if (_metadataPartition is not null) {
@@ -256,7 +290,7 @@ public static class YVolumeManager {
     }
 
     public static string? GetMountPointForPartition(Partition partition) {
-        IReadOnlyList<VfsManager.VfsMount> mounts = VfsManager.Mounts;
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
         for (int index = 0; index < mounts.Count; index++) {
             if (ReferenceEquals(mounts[index].Partition, partition)) {
                 return mounts[index].MountPoint;
@@ -303,13 +337,13 @@ public static class YVolumeManager {
     }
 
     public static bool PrepareDiskForDestructiveOperation(IBlockDevice device) {
-        IReadOnlyList<VfsManager.VfsMount> mounts = VfsManager.Mounts;
-        List<VfsManager.VfsMount> targetMounts = new();
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
+        List<VfsMount> targetMounts = new();
         List<string> allMountPaths = new();
         List<Partition> allPartitions = new();
         List<bool> allMounted = new();
         for (int index = 0; index < mounts.Count; index++) {
-            VfsManager.VfsMount mount = mounts[index];
+            VfsMount mount = mounts[index];
             if (mount.Partition is null) {
                 continue;
             }
@@ -353,7 +387,7 @@ public static class YVolumeManager {
                 unmountedIndexes.Add(index);
             } else {
                 unmountedAll = false;
-                ShellOutput.WriteLine($"Could not unmount {mountPoint}; disk operation stopped.");
+                LogMessage(LogLevel.Error, $"Could not unmount {mountPoint}; disk operation stopped.");
             }
         }
         for (int index = 0; index < unmountedPaths.Count; index++) {
@@ -362,18 +396,18 @@ public static class YVolumeManager {
         if (!unmountedAll) {
             for (int index = 0; index < unmountedIndexes.Count; index++) {
                 int mountIndex = unmountedIndexes[index];
-                VfsManager.VfsMount mount = targetMounts[mountIndex];
+                VfsMount mount = targetMounts[mountIndex];
                 string driveName = targetDriveNames[mountIndex];
                 bool restored = driveName.Length == 0
                     ? VfsManager.TryMount(DiskFormatter.FatFilesystemName, mount.Partition!, MountFlags.None, mount.MountPoint, out _)
                     : MountVolume(mount.Partition!, mount.MountPoint, driveName);
                 if (!restored) {
-                    ShellOutput.WriteLine($"Could not restore the mount at {mount.MountPoint} after cancellation.");
+                    LogMessage(LogLevel.Error, $"Could not restore the mount at {mount.MountPoint} after cancellation.");
                 }
             }
             if (previousDirectoryWasTarget) {
                 for (int index = 0; index < targetMounts.Count; index++) {
-                    VfsManager.VfsMount mount = targetMounts[index];
+                    VfsMount mount = targetMounts[index];
                     if (!IsPathWithinMount(previousDirectory, mount.MountPoint)
                         || !VfsManager.TryGetMount(mount.MountPoint, out _)) {
                         continue;
@@ -550,8 +584,12 @@ public static class YVolumeManager {
     }
 
     private static int FindRecord(List<DriveRecord> records, ulong deviceKey, Partition partition) {
+        return FindRecord(records, deviceKey, partition.StartSector, partition.BlockCount);
+    }
+
+    private static int FindRecord(List<DriveRecord> records, ulong deviceKey, ulong startSector, ulong sectorCount) {
         for (int index = 0; index < records.Count; index++) {
-            if (Matches(records[index], deviceKey, partition)) {
+            if (Matches(records[index], deviceKey, startSector, sectorCount)) {
                 return index;
             }
         }
@@ -559,8 +597,12 @@ public static class YVolumeManager {
     }
 
     private static bool Matches(DriveRecord record, ulong deviceKey, Partition partition) {
-        return record.DeviceKey == deviceKey && record.StartSector == partition.StartSector
-            && record.SectorCount == partition.BlockCount;
+        return Matches(record, deviceKey, partition.StartSector, partition.BlockCount);
+    }
+
+    private static bool Matches(DriveRecord record, ulong deviceKey, ulong startSector, ulong sectorCount) {
+        return record.DeviceKey == deviceKey && record.StartSector == startSector
+            && record.SectorCount == sectorCount;
     }
 
     private static ulong GetDeviceKey(IBlockDevice device) {
@@ -644,12 +686,12 @@ public static class YVolumeManager {
             SaveRegistry(_metadataPartition, records);
         }
 
-        IReadOnlyList<VfsManager.VfsMount> mounts = VfsManager.Mounts;
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
         List<string> mountPaths = new(mounts.Count);
         List<Partition> partitions = new(mounts.Count);
         bool[] mounted = new bool[mounts.Count];
         for (int index = 0; index < mounts.Count; index++) {
-            VfsManager.VfsMount mount = mounts[index];
+            VfsMount mount = mounts[index];
             if (mount.Partition is null) {
                 continue;
             }
@@ -664,11 +706,11 @@ public static class YVolumeManager {
     }
 
     private static void PersistCurrentDriveAssignments() {
-        IReadOnlyList<VfsManager.VfsMount> mounts = VfsManager.Mounts;
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
         List<string> mountPaths = new(mounts.Count);
         List<Partition> partitions = new(mounts.Count);
         for (int index = 0; index < mounts.Count; index++) {
-            VfsManager.VfsMount mount = mounts[index];
+            VfsMount mount = mounts[index];
             if (mount.Partition is null) {
                 continue;
             }
@@ -812,7 +854,7 @@ public static class YVolumeManager {
             TryReadRegistryFile(mountPaths[mountIndex] + RegistryFileName, partitionRecords);
             for (int index = 0; index < partitionRecords.Count; index++) {
                 DriveRecord record = partitionRecords[index];
-                int existingIndex = FindRecord(records, record.DeviceKey, partition);
+                int existingIndex = FindRecord(records, record.DeviceKey, record.StartSector, record.SectorCount);
                 bool isOwnRecord = record.DeviceKey == ownDeviceKey
                     && record.StartSector == partition.StartSector && record.SectorCount == partition.BlockCount;
                 if (existingIndex >= 0 && isOwnRecord) {
@@ -856,12 +898,12 @@ public static class YVolumeManager {
 
     private static void PersistDriveAssignment(string driveName, string mountPath) {
         Partition? target = null;
-        IReadOnlyList<VfsManager.VfsMount> mounts = VfsManager.Mounts;
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
         List<string> mountPaths = new(mounts.Count);
         List<Partition> partitions = new(mounts.Count);
         List<bool> mountedPartitions = new(mounts.Count);
         for (int index = 0; index < mounts.Count; index++) {
-            VfsManager.VfsMount mount = mounts[index];
+            VfsMount mount = mounts[index];
             if (mount.Partition is null) {
                 continue;
             }
@@ -934,13 +976,21 @@ public static class YVolumeManager {
 
         string registry = contents.ToString();
         for (int mountIndex = 0; mountIndex < mountPaths.Count; mountIndex++) {
-            if (!mounted[mountIndex] || !ShouldPersistMetadataFile(partitions[mountIndex])) {
+            string mountPath = mountPaths[mountIndex];
+            if (!mounted[mountIndex]
+                || !ShouldPersistMetadataFile(partitions[mountIndex])
+                || IsMountReadOnly(mountPath)) {
                 continue;
             }
             try {
-                File.WriteAllText(mountPaths[mountIndex] + RegistryFileName, registry);
-            } catch (IOException) {
-                ShellOutput.WriteLine($"Could not save drive-letter metadata on {mountPaths[mountIndex]}.");
+                File.WriteAllText(mountPath + RegistryFileName, registry);
+            } catch (UnauthorizedAccessException) {
+                _readOnlyMounts.Add(mountPath.TrimEnd('/'));
+            } catch (NotSupportedException) {
+                _readOnlyMounts.Add(mountPath.TrimEnd('/'));
+            } catch (IOException exception) {
+                _readOnlyMounts.Add(mountPath.TrimEnd('/'));
+                LogMessage(LogLevel.Debug, $"Skipped drive-letter metadata on read-only or unwritable mount {mountPath}: {exception.Message}");
             }
         }
     }
@@ -1204,6 +1254,13 @@ public static class YPath {
 
 public static class YFile {
     public static bool Exists(string path) => File.Exists(YPath.ToVfs(path));
+    public static long GetLength(string path) {
+        string vfsPath = YPath.ToVfs(path);
+        if (VfsManager.TryStat(vfsPath, out VfsStat stat)) {
+            return (long)stat.Size;
+        }
+        return new FileInfo(vfsPath).Length;
+    }
     public static void WriteAllText(string path, string content) => File.WriteAllText(YPath.ToVfs(path), content);
     public static void AppendAllText(string path, string content) => File.AppendAllText(YPath.ToVfs(path), content);
     public static string ReadAllText(string path) => File.ReadAllText(YPath.ToVfs(path));
@@ -1243,4 +1300,155 @@ public static class YDirectory {
     }
 
     public static string GetCurrentDirectory() => YPath.ToWindowsDisplay(Directory.GetCurrentDirectory());
+}
+
+public sealed class SystemVolumeService : ISystemVolumeService {
+    public bool HasSystemVolume => SystemDriveRoot is not null;
+
+    public bool IsSystemVolumeReadOnly {
+        get {
+            string? root = SystemDriveRoot;
+            return root is not null && IsDriveReadOnly(root);
+        }
+    }
+
+    public string? SystemDriveRoot {
+        get {
+            if (YVolumeManager.TryGetVolumePath("C", out string cMount) && !YVolumeManager.IsMountReadOnly(cMount)) {
+                return "C:\\";
+            }
+
+            IReadOnlyDictionary<string, string> drives = YVolumeManager.GetDrives();
+            foreach (KeyValuePair<string, string> drive in drives) {
+                if (!YVolumeManager.IsMountReadOnly(drive.Value)) {
+                    return $"{drive.Key}:\\";
+                }
+            }
+
+            if (YVolumeManager.TryGetVolumePath("C", out _)) {
+                return "C:\\";
+            }
+
+            foreach (KeyValuePair<string, string> drive in drives) {
+                return $"{drive.Key}:\\";
+            }
+
+            return null;
+        }
+    }
+
+    public IReadOnlyList<string> GetMountedDriveRoots() {
+        IReadOnlyDictionary<string, string> drives = YVolumeManager.GetDrives();
+        List<string> roots = new(drives.Count);
+        foreach (KeyValuePair<string, string> drive in drives) {
+            roots.Add($"{drive.Key}:\\");
+        }
+        return roots;
+    }
+
+    public bool IsDriveReadOnly(string driveRootOrPath) {
+        if (string.IsNullOrWhiteSpace(driveRootOrPath)) {
+            return true;
+        }
+
+        string vfsPath = YPath.ToVfs(driveRootOrPath);
+        IReadOnlyDictionary<string, string> drives = YVolumeManager.GetDrives();
+        foreach (KeyValuePair<string, string> drive in drives) {
+            string mountRoot = drive.Value.TrimEnd('/');
+            if (vfsPath.Equals(mountRoot, StringComparison.OrdinalIgnoreCase)
+                || vfsPath.StartsWith(mountRoot + "/", StringComparison.OrdinalIgnoreCase)) {
+                return YVolumeManager.IsMountReadOnly(mountRoot);
+            }
+        }
+        return false;
+    }
+
+    public string ResolveToVfsPath(string path) {
+        return YPath.ToVfs(path);
+    }
+
+    public string ToDisplayPath(string path) {
+        return YPath.ToWindowsDisplay(path);
+    }
+}
+
+public sealed class YFileSystemService : IFileSystemService {
+    public bool FileExists(string path) {
+        return YFile.Exists(path);
+    }
+
+    public bool DirectoryExists(string path) {
+        return YDirectory.Exists(path);
+    }
+
+    public void EnsureDirectory(string path) {
+        YDirectory.CreateDirectory(path);
+    }
+
+    public long GetFileLength(string path) {
+        return YFile.GetLength(path);
+    }
+
+    public string ReadAllText(string path) {
+        return YFile.ReadAllText(path);
+    }
+
+    public void WriteAllText(string path, string content) {
+        YFile.WriteAllText(path, content);
+    }
+
+    public byte[] ReadAllBytes(string path) {
+        return YFile.ReadAllBytes(path);
+    }
+
+    public byte[] ReadHeaderBytes(string path, int maxBytes) {
+        if (maxBytes <= 0 || !YFile.Exists(path)) {
+            return Array.Empty<byte>();
+        }
+
+        using FileStream stream = YFile.Open(path, FileMode.Open, FileAccess.Read);
+        long available = stream.Length;
+        if (available <= 0) {
+            return Array.Empty<byte>();
+        }
+
+        int toRead = (int)Math.Min(maxBytes, available);
+        byte[] buffer = new byte[toRead];
+        int totalRead = 0;
+        while (totalRead < toRead) {
+            int read = stream.Read(buffer, totalRead, toRead - totalRead);
+            if (read <= 0) {
+                break;
+            }
+            totalRead += read;
+        }
+
+        if (totalRead == toRead) {
+            return buffer;
+        }
+
+        byte[] trimmed = new byte[totalRead];
+        Array.Copy(buffer, 0, trimmed, 0, totalRead);
+        return trimmed;
+    }
+
+    public void WriteAllBytes(string path, byte[] bytes) {
+        YFile.WriteAllBytes(path, bytes);
+    }
+
+    public void CopyFile(string sourcePath, string destinationPath, bool overwrite = false) {
+        YFile.Copy(sourcePath, destinationPath, overwrite);
+    }
+
+    public void DeleteFile(string path) {
+        YFile.Delete(path);
+    }
+
+    public string[] GetFiles(string path, string searchPattern = "*") {
+        return YDirectory.GetFiles(path, searchPattern);
+    }
+
+    public string[] GetDirectories(string path, string searchPattern = "*") {
+        return YDirectory.GetDirectories(path, searchPattern);
+    }
 }

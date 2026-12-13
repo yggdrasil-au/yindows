@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using Cosmos.Kernel.HAL.Interfaces.Devices;
+using Cosmos.Kernel.HAL.Devices.Storage;
 using Cosmos.Kernel.System.Storage;
-using yggdrasilKernel.Vfs;
+using yggdrasilKernel.Kernel.Vfs;
 
-namespace yggdrasilKernel.Storage;
+namespace yggdrasilKernel.Kernel.Storage;
 
 public static class DiskFormatter {
     public const string FatFilesystemName = "fat";
@@ -279,7 +279,7 @@ public static class DiskFormatter {
             return false;
         }
 
-        return Cosmos.Kernel.System.Vfs.VfsManager.TryFormat(filesystem, partition, null);
+        return Cosmos.Kernel.System.FileSystem.VfsManager.TryFormat(filesystem, partition, null);
     }
 
     private static Partition? FindPartition(IBlockDevice disk, ulong startSector, ulong sectorCount) {
