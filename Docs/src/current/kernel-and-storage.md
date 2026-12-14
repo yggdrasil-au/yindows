@@ -1,6 +1,6 @@
 # Kernel, VFS, and Storage
 
-* **Status:** Current / Phase 1 Baseline
+* **Status:** Current / Phase 2 Wave 2
 * **Scope:** Layer 1 HAL, diagnostics, framebuffer mode arbitration, FAT VFS, and disk formatting
 * **Primary Source Paths:** `src/Kernel/Diagnostics/`, `src/Kernel/HAL/`, `src/Kernel/Display/`, `src/Kernel/Storage/`, `src/Kernel/Vfs/`, `src/Kernel/Network/`
 
@@ -20,7 +20,7 @@ Catch blocks throughout the kernel log failures via `IKernelLog.Error` instead o
 
 - **Clock (`src/Kernel/HAL/HardwareClock.cs`)**: Exposes UTC time (`DateTime.UtcNow`) through `IClock` for boot countdown timing, log timestamps, and OS time conversion.
 - **Power (`src/Kernel/HAL/PowerControl.cs`)**: Implements `IPowerService` around `Cosmos.Kernel.System.Power.Shutdown()`. If QEMU or firmware does not power off after `Shutdown()`, control returns to `BootCoordinator` to display a halt message and call `Kernel.Stop()`.
-- **Display Arbitration (`src/Kernel/Display/DisplayModeController.cs`)**: Owns exclusive access to the `1920x1080x32` Limine framebuffer (`DisplayOwnerMode`: `BootMenu`, `PreOsConsole`, `GraphicalCompositor`, `Halted`). It acquires `Canvas.GetFullScreen()` once and caches it for the lifetime of the boot, detaches `PreOsConsoleLogSink` before entering graphical mode, and drains `KeyboardManager` and `MouseManager` queues on every transition.
+- **Display Arbitration (`src/Kernel/Display/DisplayModeController.cs`)**: Owns exclusive access to the primary framebuffer (`DisplayOwnerMode`: `BootMenu`, `PreOsConsole`, `GraphicalCompositor`, `Halted`). Negotiates dynamic EDID/GOP modes via Limine (`1280x720` through `3840x2160x32`), supports live VMSVGA `IDisplayModes` resolution switching with compositor rebind, exposes hardware telemetry (driver/bus node, `IDisplayModes` count, `IHardwareCursor`, color bitmasks, stride/framebuffer MiB, and Limine EDID 1.4 parsed via `EdidParser`), detaches `PreOsConsoleLogSink` before entering graphical mode, and drains `KeyboardManager` and `MouseManager` queues on every transition.
 
 ## Storage and Disk Formatting (`DiskFormatter`)
 
@@ -39,4 +39,8 @@ Persistent drive-letter assignments use:
 1. The v3 raw `YVMETA01` metadata partition (`RegistryVersion = 3`, dual-copy header + records keyed by device/partition geometry).
 2. `/.metaDisk` marker files on FAT volumes larger than `500 MiB`, or smaller FAT volumes on removable disks.
 
-`SystemVolumeService` (`ISystemVolumeService`) resolves the writable system volume (`C:` or first writable mounted FAT volume) and reports read-only or diskless states to `OS` services without writing to read-only mounts such as `Build\assets.seed.img`.
+`SystemVolumeService` (`ISystemVolumeService`) resolves the writable system volume (`C:` or first writable mounted FAT volume), reports read-only or diskless states to `OS` services without writing to read-only mounts such as `Build\assets.seed.img`, and serves fast cached capacity lookups (`TryGetCachedDriveSpace` / `RequestDriveSpaceScan`):
+
+- On FAT32 volumes with valid Boot Sector and FSInfo signatures, `TryReadFastFat32Space` uses `Fat32SpaceParser` (`src/Contracts/Kernel/Fat32SpaceParser.cs`) to read total and free capacity in O(1) (2 sectors per volume instead of walking ~204,500 FAT sectors on 100 GiB images).
+- Results are cached in RAM per mounted drive letter and invalidated on mount removal (`RemoveDriveLinksForMount`).
+- Volumes without a valid FSInfo free-cluster count fall back asynchronously via `AlarmManager.Schedule` -> `VfsManager.TryStatFs` without blocking the UI thread.

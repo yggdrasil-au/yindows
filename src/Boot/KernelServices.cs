@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using yggdrasilKernel.Apps.FileExplorer;
+using yggdrasilKernel.Apps.Settings;
 using yggdrasilKernel.Contracts.Boot;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
@@ -18,6 +20,7 @@ using yggdrasilKernel.PreOs.BootMenu;
 using yggdrasilKernel.PreOs.Shell;
 using yggdrasilKernel.UI.Core;
 using yggdrasilKernel.UI.Host;
+using yggdrasilKernel.UI.WindowManager;
 
 namespace yggdrasilKernel.Boot;
 
@@ -164,6 +167,27 @@ public sealed class KernelServices {
             () => displayModeController.GetOrAcquireFullScreenCanvas()
         );
         IInputService inputService = new InputRouter();
+        IWindowManager windowManager = new WindowManagerService(compositor, logger);
+        IAppRegistry appRegistry = new AppRegistry();
+        appRegistry.Register(
+            new SettingsAppDescriptor(
+                displayModeController,
+                registryService,
+                assetService,
+                timeService,
+                accountService,
+                sessionManager,
+                logger
+            )
+        );
+        appRegistry.Register(
+            new FileExplorerAppDescriptor(
+                systemVolumeService,
+                fileSystemService,
+                executableDispatcher,
+                logger
+            )
+        );
 
         BootMenuController bootMenu = new(clock, registryService, logger);
         IPreOsHost preOsHost = new PreOsShell(
@@ -183,7 +207,10 @@ public sealed class KernelServices {
             accountService,
             assetService,
             timeService,
-            logger
+            logger,
+            windowManager,
+            appRegistry,
+            () => displayModeController.EnterGraphicalMode()
         );
 
         return new KernelServices(

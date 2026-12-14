@@ -197,6 +197,18 @@ public sealed class RegistryAndCryptoTests {
         Assert.True(reloaded.Authenticate("operator", "CorrectHorseBattery!").Succeeded);
         Assert.False(reloaded.Authenticate("operator", "WrongPassword").Succeeded);
         Assert.False(reloaded.Authenticate("operator", null).Succeeded);
+
+        // Non-interactive UAC/elevation account cannot sign in interactively, but verifies credentials for UAC.
+        Assert.True(reloaded.CreateAccount("AdminAuth", "ElevateMe!", PrivilegeLevel.Admin, false, out string uacErr), uacErr);
+        Assert.False(reloaded.Authenticate("AdminAuth", "ElevateMe!").Succeeded);
+        Assert.True(reloaded.VerifyCredentials("AdminAuth", "ElevateMe!", out UserAccount? verified, out _));
+        Assert.NotNull(verified);
+        Assert.Equal(PrivilegeLevel.Admin, verified.PrivilegeLevel);
+        Assert.False(verified.IsInteractive);
+
+        // Toggle SYSTEM to non-interactive now that another interactive account exists, while blocking dropping the last interactive user.
+        Assert.True(reloaded.UpdateAccount("SYSTEM", PrivilegeLevel.System, false, out string sysUpdateErr), sysUpdateErr);
+        Assert.False(reloaded.UpdateAccount("Operator", PrivilegeLevel.Admin, false, out _));
     }
 
     /* :: :: AccountStoreSerializer & AccountService Tests :: END :: */
@@ -297,6 +309,35 @@ public sealed class RegistryAndCryptoTests {
         Assert.Equal(new DateTime(2026, 12, 12, 9, 0, 0), timeService.GetLocalNow());
     }
 
+    [Fact]
+    public void TimeService_DefaultsTo12HourClockAndPreservesAcrossTimeZoneChange() {
+        InMemoryVolumeAndFs store = new();
+        OsRegistryService registry = new(store, store);
+        Assert.True(registry.Load());
+
+        FixedClock clock = new(new DateTime(2026, 12, 13, 2, 5, 0, DateTimeKind.Utc));
+        TimeService timeService = new(clock, registry, store, store);
+        timeService.InitializeFromRegistry();
+
+        Assert.False(timeService.Use24HourClock);
+        Assert.Equal("2:05 AM", timeService.FormatTime(timeService.GetLocalNow()));
+
+        // Changing timezone must keep 12-hour clock format intact (Dec 13 is UTC+11 AEDT -> 13:05 -> 1:05 PM).
+        Assert.True(timeService.TrySetTimeZone("AUS Eastern Standard Time", out string tzErr), tzErr);
+        Assert.False(timeService.Use24HourClock);
+        Assert.Equal("1:05 PM", timeService.FormatTime(timeService.GetLocalNow()));
+
+        // Persisting 24-hour clock survives reload and timezone switch.
+        Assert.True(timeService.TrySetUse24HourClock(true, out string fmtErr), fmtErr);
+        Assert.Equal("13:05", timeService.FormatTime(timeService.GetLocalNow()));
+
+        TimeService reloaded = new(clock, registry, store, store);
+        reloaded.InitializeFromRegistry();
+        Assert.True(reloaded.Use24HourClock);
+        Assert.True(reloaded.TrySetUse24HourClock(false, out _));
+        Assert.Equal("1:05 PM", reloaded.FormatTime(reloaded.GetLocalNow()));
+    }
+
     /* :: :: TimeZones & TimeService Tests :: END :: */
     // //
     /* :: :: Test Doubles :: START :: */
@@ -326,6 +367,21 @@ public sealed class RegistryAndCryptoTests {
         }
 
         public bool IsDriveReadOnly(string driveRootOrPath) => IsSystemVolumeReadOnly;
+
+        public bool TryGetDriveSpace(string driveRoot, out ulong totalBytes, out ulong freeBytes) {
+            totalBytes = 512UL * 1024 * 1024;
+            freeBytes = 256UL * 1024 * 1024;
+            return HasSystemVolume;
+        }
+
+        public bool TryGetCachedDriveSpace(string driveRoot, out ulong totalBytes, out ulong freeBytes, out bool isScanning) {
+            totalBytes = 512UL * 1024 * 1024;
+            freeBytes = 256UL * 1024 * 1024;
+            isScanning = false;
+            return HasSystemVolume;
+        }
+
+        public void RequestDriveSpaceScan(string? driveRoot = null, bool forceRefresh = false) { }
 
         public string ResolveToVfsPath(string path) => path;
 

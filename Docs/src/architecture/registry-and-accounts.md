@@ -17,6 +17,7 @@ crc32=8A1F3C9B
 ---
 HKLM\Boot\TimeoutSeconds=int:10
 HKLM\System\TimeZone=str:UTC
+HKLM\System\Time\Use24HourClock=bool:false
 HKLM\System\Desktop\BackgroundMode=str:Image
 HKLM\System\Desktop\BackgroundColor=str:#005A9E
 HKLM\System\Desktop\WallpaperPath=str:C:\Windows\Web\Wallpaper\Windows\img0.png
@@ -53,7 +54,8 @@ Each account persisted in `accounts.reg.{a,b}` stores:
 
 ### Default `SYSTEM` Policy and Hashing Rules
 
-- If `accounts.reg` contains zero accounts, `AccountService` seeds an interactive, non-deletable `SYSTEM` account (`PrivilegeLevel.System`, `IsInteractive = true`) with an empty initial password (`Pbkdf2Iterations = 0`).
+- If `accounts.reg` contains zero accounts, `AccountService` seeds an interactive, non-deletable `SYSTEM` account (`PrivilegeLevel.System`, `IsInteractive = true`) with an empty initial password (`Pbkdf2Iterations = 0`) until another interactive account is created.
+- Accounts can be configured as interactive desktop users (`IsInteractive = true`) or non-interactive UAC/elevation-only accounts (`IsInteractive = false`, validated via `IAccountService.VerifyCredentials(...)` without appearing at `LoginScreen`). `UpdateAccount(...)` prevents disabling the last interactive login account.
 - Passwords are never stored or logged in plaintext.
 - Non-empty passwords use pure managed C# `ManagedSha256`, `ManagedHmacSha256`, and `ManagedPbkdf2` (`10,000` iterations) with constant-time digest comparison and zero native `System.Security.Cryptography` P/Invoke calls.
 - Because bare-metal Cosmos lacks a hardware CSPRNG abstraction in Phase 1, salt generation combines `HardwareClock` UTC ticks, a monotonic counter, and username bytes as an explicit interim measure until HAL hardware RNG support is added.

@@ -73,6 +73,8 @@ public interface IAccountService {
     );
     bool SetPassword(string username, string? newPassword, out string error);
     bool DeleteAccount(string username, out string error);
+    bool VerifyCredentials(string username, string? password, out UserAccount? account, out string error);
+    bool UpdateAccount(string username, PrivilegeLevel privilegeLevel, bool isInteractive, out string error);
 }
 
 public enum SessionState {
@@ -98,12 +100,15 @@ public sealed record TimeZoneSummary(
 public interface ITimeService {
     string CurrentTimeZoneId { get; }
     string CurrentTimeZoneDisplayName { get; }
+    bool Use24HourClock { get; }
     IReadOnlyList<TimeZoneSummary> GetAvailableTimeZones();
     DateTime GetUtcNow();
     DateTime GetLocalNow();
     DateTime ConvertUtcToLocal(DateTime utcTime);
+    string FormatTime(DateTime localTime, bool includeSeconds = false);
     bool TrySetTimeZone(string timeZoneId, out string error);
     bool TrySetTimeZoneByIndex(int oneBasedIndex, out string error);
+    bool TrySetUse24HourClock(bool use24Hour, out string error);
     void InitializeFromRegistry();
 }
 

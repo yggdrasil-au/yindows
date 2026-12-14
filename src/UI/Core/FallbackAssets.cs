@@ -52,8 +52,17 @@ public static class FallbackAssets {
         "December",
     };
 
-    public static string FormatTimeHm(DateTime localTime) {
-        return $"{localTime.Hour:D2}:{localTime.Minute:D2}";
+    public static string FormatTimeHm(DateTime localTime, bool use24Hour = false) {
+        if (use24Hour) {
+            return $"{localTime.Hour:D2}:{localTime.Minute:D2}";
+        }
+
+        int hour12 = localTime.Hour % 12;
+        if (hour12 == 0) {
+            hour12 = 12;
+        }
+        string meridiem = localTime.Hour >= 12 ? "PM" : "AM";
+        return $"{hour12}:{localTime.Minute:D2} {meridiem}";
     }
 
     public static string FormatLockDate(DateTime localTime) {

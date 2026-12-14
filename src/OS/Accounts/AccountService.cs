@@ -223,25 +223,59 @@ public sealed class AccountService : IAccountService {
             return new AuthResult(false, null, "Account is not enabled for interactive sign-in.");
         }
 
+        if (!VerifyAccountPassword(account, password, out string error)) {
+            return new AuthResult(false, null, error);
+        }
+
+        _log?.Info(LogSource, $"Authenticated user '{account.Username}'.");
+        return new AuthResult(true, account, "Signed in.");
+    }
+
+    public bool VerifyCredentials(
+        string username,
+        string? password,
+        out UserAccount? account,
+        out string error
+    ) {
+        account = FindByUsername(username);
+        if (account is null) {
+            _log?.Warning(LogSource, $"Credential verification failed: unknown user '{username}'.");
+            error = "Account not found.";
+            return false;
+        }
+
+        if (!VerifyAccountPassword(account, password, out error)) {
+            account = null;
+            return false;
+        }
+
+        error = string.Empty;
+        return true;
+    }
+
+    private bool VerifyAccountPassword(UserAccount account, string? password, out string error) {
         if (!account.HasPassword) {
             if (!string.IsNullOrEmpty(password)) {
                 _log?.Warning(LogSource, $"Authentication failed for '{account.Username}': unexpected password supplied.");
-                return new AuthResult(false, null, "Invalid username or password.");
+                error = "Invalid username or password.";
+                return false;
             }
-            _log?.Info(LogSource, $"Authenticated passwordless account '{account.Username}'.");
-            return new AuthResult(true, account, "Signed in.");
+            error = string.Empty;
+            return true;
         }
 
         if (string.IsNullOrEmpty(password)) {
             _log?.Warning(LogSource, $"Authentication failed for '{account.Username}': password required.");
-            return new AuthResult(false, null, "Password is required.");
+            error = "Password is required.";
+            return false;
         }
 
         if (!ManagedCrypto.TryFromHex(account.PasswordSaltHex, out byte[] salt)
             || !ManagedCrypto.TryFromHex(account.PasswordHashHex, out byte[] expectedHash)
             || expectedHash.Length == 0) {
             _log?.Error(LogSource, $"Authentication failed for '{account.Username}': corrupt credential record.");
-            return new AuthResult(false, null, "Account credential record is invalid.");
+            error = "Account credential record is invalid.";
+            return false;
         }
 
         byte[] actualHash = ManagedPbkdf2.DeriveKey(
@@ -253,11 +287,12 @@ public sealed class AccountService : IAccountService {
 
         if (!ManagedCrypto.FixedTimeEquals(actualHash, expectedHash)) {
             _log?.Warning(LogSource, $"Authentication failed for '{account.Username}': invalid password.");
-            return new AuthResult(false, null, "Invalid username or password.");
+            error = "Invalid username or password.";
+            return false;
         }
 
-        _log?.Info(LogSource, $"Authenticated user '{account.Username}'.");
-        return new AuthResult(true, account, "Signed in.");
+        error = string.Empty;
+        return true;
     }
 
     /* :: :: Queries & Auth :: END :: */
@@ -346,6 +381,53 @@ public sealed class AccountService : IAccountService {
         string removedName = _accounts[index].Username;
         _accounts.RemoveAt(index);
         _log?.Info(LogSource, $"Deleted account '{removedName}'.");
+        error = string.Empty;
+        return true;
+    }
+
+    public bool UpdateAccount(
+        string username,
+        PrivilegeLevel privilegeLevel,
+        bool isInteractive,
+        out string error
+    ) {
+        if (string.IsNullOrWhiteSpace(username)) {
+            error = "Username cannot be empty.";
+            return false;
+        }
+
+        string normalized = username.Trim();
+        int index = FindAccountIndex(normalized);
+        if (index < 0) {
+            error = $"Account '{normalized}' not found.";
+            return false;
+        }
+
+        UserAccount existing = _accounts[index];
+        if (string.Equals(existing.Username, SystemUsername, StringComparison.OrdinalIgnoreCase)
+            && privilegeLevel != PrivilegeLevel.System) {
+            error = $"Cannot change privilege level of built-in '{SystemUsername}' account.";
+            return false;
+        }
+
+        if (existing.IsInteractive && !isInteractive) {
+            int interactiveCount = 0;
+            for (int i = 0; i < _accounts.Count; i++) {
+                if (_accounts[i].IsInteractive) {
+                    interactiveCount++;
+                }
+            }
+            if (interactiveCount <= 1) {
+                error = "At least one interactive login account must remain enabled.";
+                return false;
+            }
+        }
+
+        _accounts[index] = existing with {
+            PrivilegeLevel = privilegeLevel,
+            IsInteractive = isInteractive,
+        };
+        _log?.Info(LogSource, $"Updated account '{existing.Username}' (privilege={privilegeLevel}, interactive={isInteractive}).");
         error = string.Empty;
         return true;
     }

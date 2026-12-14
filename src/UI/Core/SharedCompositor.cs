@@ -62,6 +62,7 @@ public sealed class SharedCompositor : ICompositor {
     private bool _hasDrawnCursor;
     private int _lastCursorX;
     private int _lastCursorY;
+    private UiRect? _clipRect;
 
     /* :: :: Fields :: END :: */
     // //
@@ -80,10 +81,29 @@ public sealed class SharedCompositor : ICompositor {
     public int Height { get; private set; } = DefaultHeight;
     public bool IsDirty => _hasDirtyRect;
     public bool HasTrueTypeFont => _ttfFont is not null;
+    public int ScalePercent => UiScaling.ComputeScalePercent(Width, Height);
 
     public UiRect DirtyBounds => _hasDirtyRect
         ? new UiRect(_dirtyX0, _dirtyY0, _dirtyX1 - _dirtyX0, _dirtyY1 - _dirtyY0)
         : new UiRect(0, 0, 0, 0);
+
+    public int Scale(int logicalPx) => UiScaling.Scale(logicalPx, ScalePercent);
+
+    public int ScaleFont(int logicalPx) => UiScaling.ScaleFont(logicalPx, ScalePercent);
+
+    public void SetClipRect(UiRect? clipRect) {
+        if (!clipRect.HasValue) {
+            _clipRect = null;
+            return;
+        }
+
+        UiRect requested = clipRect.Value;
+        int x0 = Math.Clamp(requested.X, 0, Width);
+        int y0 = Math.Clamp(requested.Y, 0, Height);
+        int x1 = Math.Clamp(requested.Right, 0, Width);
+        int y1 = Math.Clamp(requested.Bottom, 0, Height);
+        _clipRect = new UiRect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+    }
 
     /* :: :: Properties :: END :: */
     // //
@@ -120,12 +140,14 @@ public sealed class SharedCompositor : ICompositor {
 
         _isBound = true;
         _hasDrawnCursor = false;
+        _clipRect = null;
         InvalidateAll();
     }
 
     public void UnbindDisplay() {
         _isBound = false;
         _hasDrawnCursor = false;
+        _clipRect = null;
         ClearDirty();
     }
 
@@ -450,10 +472,25 @@ public sealed class SharedCompositor : ICompositor {
             return;
         }
 
-        int y0 = Math.Max(0, centerY - radius);
-        int y1 = Math.Min(Height - 1, centerY + radius);
-        int x0 = Math.Max(0, centerX - radius);
-        int x1 = Math.Min(Width - 1, centerX + radius);
+        int minX = 0;
+        int minY = 0;
+        int maxX = Width;
+        int maxY = Height;
+        if (_clipRect.HasValue) {
+            UiRect clip = _clipRect.Value;
+            minX = Math.Max(minX, clip.X);
+            minY = Math.Max(minY, clip.Y);
+            maxX = Math.Min(maxX, clip.Right);
+            maxY = Math.Min(maxY, clip.Bottom);
+        }
+
+        int y0 = Math.Max(minY, centerY - radius);
+        int y1 = Math.Min(maxY - 1, centerY + radius);
+        int x0 = Math.Max(minX, centerX - radius);
+        int x1 = Math.Min(maxX - 1, centerX + radius);
+        if (x1 < x0 || y1 < y0) {
+            return;
+        }
         int radiusSquared = radius * radius;
 
         int packed = unchecked((int)argb);
@@ -492,12 +529,7 @@ public sealed class SharedCompositor : ICompositor {
             return;
         }
 
-        int dstX0 = Math.Max(0, x);
-        int dstY0 = Math.Max(0, y);
-        int dstX1 = Math.Min(Width, x + width);
-        int dstY1 = Math.Min(Height, y + height);
-
-        if (dstX1 <= dstX0 || dstY1 <= dstY0) {
+        if (!ClampRect(new UiRect(x, y, width, height), out int dstX0, out int dstY0, out int dstX1, out int dstY1)) {
             return;
         }
 
@@ -547,12 +579,7 @@ public sealed class SharedCompositor : ICompositor {
             return;
         }
 
-        int dstX0 = Math.Max(0, x);
-        int dstY0 = Math.Max(0, y);
-        int dstX1 = Math.Min(Width, x + dstWidth);
-        int dstY1 = Math.Min(Height, y + dstHeight);
-
-        if (dstX1 <= dstX0 || dstY1 <= dstY0) {
+        if (!ClampRect(new UiRect(x, y, dstWidth, dstHeight), out int dstX0, out int dstY0, out int dstX1, out int dstY1)) {
             return;
         }
 
@@ -596,6 +623,73 @@ public sealed class SharedCompositor : ICompositor {
         }
 
         Color color = Color.FromArgb(unchecked((int)argb));
+        if (!_clipRect.HasValue || _backBuffer is null) {
+            DrawTextRaw(text, x, y, fontSize, color);
+            return;
+        }
+
+        UiRect clip = _clipRect.Value;
+        if (clip.Width <= 0 || clip.Height <= 0 || x >= clip.Right || y >= clip.Bottom) {
+            return;
+        }
+
+        int textW = MeasureTextWidth(text, fontSize);
+        int textH = MeasureTextHeight(fontSize);
+        if (x + textW <= clip.X || y + textH <= clip.Y) {
+            return;
+        }
+
+        string renderText = text;
+        if (x >= clip.X && x + textW > clip.Right) {
+            renderText = TrimTextToWidth(text, fontSize, clip.Right - x);
+            if (renderText.Length == 0) {
+                return;
+            }
+            textW = MeasureTextWidth(renderText, fontSize);
+        }
+
+        if (x >= clip.X && y >= clip.Y && x + textW <= clip.Right && y + textH <= clip.Bottom) {
+            DrawTextRaw(renderText, x, y, fontSize, color);
+            return;
+        }
+
+        int boxX0 = Math.Max(0, x);
+        int boxY0 = Math.Max(0, y);
+        int boxX1 = Math.Min(Width, x + textW + 4);
+        int boxY1 = Math.Min(Height, y + textH + 4);
+        if (boxX1 <= boxX0 || boxY1 <= boxY0) {
+            return;
+        }
+
+        int boxW = boxX1 - boxX0;
+        int boxH = boxY1 - boxY0;
+        int[] saved = new int[boxW * boxH];
+        for (int row = 0; row < boxH; row++) {
+            Array.Copy(_backBuffer, (boxY0 + row) * Width + boxX0, saved, row * boxW, boxW);
+        }
+
+        DrawTextRaw(renderText, x, y, fontSize, color);
+
+        for (int py = boxY0; py < boxY1; py++) {
+            int dstRow = py * Width;
+            int srcRow = (py - boxY0) * boxW;
+            if (py < clip.Y || py >= clip.Bottom) {
+                Array.Copy(saved, srcRow, _backBuffer, dstRow + boxX0, boxW);
+                continue;
+            }
+            for (int px = boxX0; px < boxX1; px++) {
+                if (px < clip.X || px >= clip.Right) {
+                    _backBuffer[dstRow + px] = saved[srcRow + (px - boxX0)];
+                }
+            }
+        }
+    }
+
+    private void DrawTextRaw(string text, int x, int y, int fontSize, Color color) {
+        if (_offscreenCanvas is null) {
+            return;
+        }
+
         if (_ttfFont is not null) {
             int safeSize = Math.Max(8, fontSize);
             _offscreenCanvas.DrawString(text, _ttfFont, safeSize, color, x, y);
@@ -603,6 +697,18 @@ public sealed class SharedCompositor : ICompositor {
             string safeText = NormalizePsfText(text);
             _offscreenCanvas.DrawString(safeText, PCScreenFont.DefaultFont, color, x, y);
         }
+    }
+
+    private string TrimTextToWidth(string text, int fontSize, int maxWidth) {
+        if (maxWidth <= 0 || string.IsNullOrEmpty(text)) {
+            return string.Empty;
+        }
+
+        int len = text.Length;
+        while (len > 0 && MeasureTextWidth(text.Substring(0, len), fontSize) > maxWidth) {
+            len--;
+        }
+        return len > 0 ? text.Substring(0, len) : string.Empty;
     }
 
     public int MeasureTextWidth(string text, int fontSize) {
@@ -794,6 +900,15 @@ public sealed class SharedCompositor : ICompositor {
         y0 = Math.Clamp(rect.Y, 0, Height);
         x1 = Math.Clamp(rect.Right, 0, Width);
         y1 = Math.Clamp(rect.Bottom, 0, Height);
+
+        if (_clipRect.HasValue) {
+            UiRect clip = _clipRect.Value;
+            x0 = Math.Max(x0, clip.X);
+            y0 = Math.Max(y0, clip.Y);
+            x1 = Math.Min(x1, clip.Right);
+            y1 = Math.Min(y1, clip.Bottom);
+        }
+
         return x1 > x0 && y1 > y0;
     }
 

@@ -302,10 +302,15 @@ public sealed class ExecutionAndLayoutTests {
         Assert.Equal(FallbackAssets.CursorWidth * FallbackAssets.CursorHeight, FallbackAssets.CursorPixels.Length);
         Assert.Equal(FallbackAssets.StartLogoWidth * FallbackAssets.StartLogoHeight, FallbackAssets.StartLogoPixels.Length);
 
-        DateTime sample = new(2026, 12, 12, 9, 5, 0, DateTimeKind.Unspecified);
-        Assert.Equal("09:05", FallbackAssets.FormatTimeHm(sample));
-        Assert.Equal("Saturday, December 12", FallbackAssets.FormatLockDate(sample));
-        Assert.Equal("2026-12-12", FallbackAssets.FormatTrayDate(sample));
+        DateTime sampleMorning = new(2026, 12, 12, 9, 5, 0, DateTimeKind.Unspecified);
+        DateTime sampleAfternoon = new(2026, 12, 12, 13, 45, 0, DateTimeKind.Unspecified);
+        DateTime sampleMidnight = new(2026, 12, 12, 0, 0, 0, DateTimeKind.Unspecified);
+        Assert.Equal("9:05 AM", FallbackAssets.FormatTimeHm(sampleMorning));
+        Assert.Equal("1:45 PM", FallbackAssets.FormatTimeHm(sampleAfternoon));
+        Assert.Equal("12:00 AM", FallbackAssets.FormatTimeHm(sampleMidnight));
+        Assert.Equal("09:05", FallbackAssets.FormatTimeHm(sampleMorning, use24Hour: true));
+        Assert.Equal("Saturday, December 12", FallbackAssets.FormatLockDate(sampleMorning));
+        Assert.Equal("2026-12-12", FallbackAssets.FormatTrayDate(sampleMorning));
     }
 
     [Theory]

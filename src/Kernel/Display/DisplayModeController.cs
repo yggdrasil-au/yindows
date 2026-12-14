@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using Cosmos.Kernel.Boot.Limine;
 using Cosmos.Kernel.HAL.Devices.Display;
 using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Graphics.Fonts;
@@ -27,6 +28,10 @@ public sealed class DisplayModeController : IDisplayModeController {
     private int? _preferredWidth;
     private int? _preferredHeight;
     private bool _isCustomGraphicalModeActive;
+    private bool _limineTelemetryRead;
+    private string _limineColorFormat = string.Empty;
+    private ulong _limineFramebufferBytes;
+    private EdidInfo? _cachedEdid;
 
     public DisplayModeController(IKernelLog? log = null) {
         _log = log;
@@ -63,6 +68,7 @@ public sealed class DisplayModeController : IDisplayModeController {
     }
 
     public DisplayInfo GetDisplayInfo() {
+        EnsureLimineTelemetryLoaded();
         DisplayDevice? primary = DisplayManager.Primary;
         if (primary is null) {
             return new DisplayInfo(
@@ -74,21 +80,46 @@ public sealed class DisplayModeController : IDisplayModeController {
                 isFirmware: true,
                 supportsModeSwitching: false,
                 _preferredWidth,
-                _preferredHeight
+                _preferredHeight,
+                nodePath: string.Empty,
+                pitchBytes: 0,
+                refreshRateHz: 0,
+                availableModeCount: 0,
+                supportsHardwareCursor: false,
+                colorFormat: _limineColorFormat,
+                framebufferSizeBytes: _limineFramebufferBytes,
+                edid: _cachedEdid
             );
         }
 
         bool supportsModeSwitching = primary.TryGetFacet<IDisplayModes>(out IDisplayModes? modes) && modes is not null;
+        int modeCount = supportsModeSwitching && modes is not null ? modes.Modes.Length : 1;
+        bool supportsHwCursor = primary.TryGetFacet<IHardwareCursor>(out IHardwareCursor? hwCursor) && hwCursor is not null;
+        int width = primary.Width > 0 ? primary.Width : ScreenWidth;
+        int height = primary.Height > 0 ? primary.Height : ScreenHeight;
+        int bpp = primary.BitsPerPixel > 0 ? primary.BitsPerPixel : 32;
+        int pitch = primary.Pitch > 0 ? primary.Pitch : width * (bpp / 8);
+        ulong fbBytes = pitch > 0 && height > 0 ? (ulong)pitch * (ulong)height : _limineFramebufferBytes;
+        string colorFormat = !string.IsNullOrEmpty(_limineColorFormat) ? _limineColorFormat : $"{bpp}-bit BGRA";
+
         return new DisplayInfo(
             string.IsNullOrWhiteSpace(primary.DriverName) ? "Unknown" : primary.DriverName,
             string.IsNullOrWhiteSpace(primary.Name) ? "display" : primary.Name,
-            primary.Width > 0 ? primary.Width : ScreenWidth,
-            primary.Height > 0 ? primary.Height : ScreenHeight,
-            primary.BitsPerPixel > 0 ? primary.BitsPerPixel : 32,
+            width,
+            height,
+            bpp,
             primary.IsFirmware,
             supportsModeSwitching,
             _preferredWidth,
-            _preferredHeight
+            _preferredHeight,
+            nodePath: primary.NodePath ?? string.Empty,
+            pitchBytes: pitch,
+            refreshRateHz: primary.RefreshRate,
+            availableModeCount: modeCount,
+            supportsHardwareCursor: supportsHwCursor,
+            colorFormat: colorFormat,
+            framebufferSizeBytes: fbBytes,
+            edid: _cachedEdid
         );
     }
 
@@ -353,6 +384,43 @@ public sealed class DisplayModeController : IDisplayModeController {
             }
         }
         return false;
+    }
+
+    private unsafe void EnsureLimineTelemetryLoaded() {
+        if (_limineTelemetryRead) {
+            return;
+        }
+        _limineTelemetryRead = true;
+
+        LimineFramebufferResponse* response = Limine.Framebuffer.Response;
+        if (response == null || response->FramebufferCount == 0 || response->Framebuffers == null) {
+            return;
+        }
+
+        LimineFramebuffer* fb = response->Framebuffers[0];
+        if (fb == null) {
+            return;
+        }
+
+        _limineFramebufferBytes = fb->Pitch * fb->Height;
+        _limineColorFormat = $"RGB {fb->RedMaskSize}:{fb->GreenMaskSize}:{fb->BlueMaskSize} ({fb->BitsPerPixel}-bit)";
+
+        if (fb->Edid != null && fb->EdidSize >= 128) {
+            int copyLen = (int)Math.Min(fb->EdidSize, 256UL);
+            byte[] edidBytes = new byte[copyLen];
+            byte* ptr = (byte*)fb->Edid;
+            for (int index = 0; index < copyLen; index++) {
+                edidBytes[index] = ptr[index];
+            }
+
+            if (EdidParser.TryParse(edidBytes, out EdidInfo parsed)) {
+                _cachedEdid = parsed;
+                _log?.Info(
+                    "DisplayMode",
+                    $"Parsed EDID {parsed.VersionMajor}.{parsed.VersionMinor}: '{parsed.MonitorName}' [{parsed.ManufacturerId}] {parsed.PreferredWidth}x{parsed.PreferredHeight}@{parsed.PreferredRefreshHz}Hz."
+                );
+            }
+        }
     }
 }
 #pragma warning restore COSMOS0003

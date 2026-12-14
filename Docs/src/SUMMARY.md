@@ -15,6 +15,7 @@
 
 - [Active Work Overview](./active/README.md)
 - [Phase 1 Milestone Tracker](./active/phase-1-tracker.md)
+- [Phase 2 Milestone Tracker](./active/phase-2-tracker.md)
 - [Asset Staging and Fallbacks](./active/asset-staging-and-fallbacks.md)
 
 # Part III — Architecture & Contracts
@@ -27,6 +28,7 @@
 - [Execution-Layer Boundaries](./architecture/execution-layer-boundaries.md)
 - [Architecture Decision Records](./architecture/adr/README.md)
   - [ADR-0001: Layered Kernel Architecture](./architecture/adr/0001-layered-kernel-architecture.md)
+  - [ADR-0002: Window Manager and App Isolation](./architecture/adr/0002-window-manager-and-app-isolation.md)
 
 # Part IV — Concepts, Ideas & Potential Goals
 
@@ -43,3 +45,4 @@
 - [EGM Specification Index](./specs/egm/README.md)
   - [Phase 1: Modular Foundation & Minimal Windows 10 Visual Shell (RFC)](./specs/egm/phase-1/concepts-brief.md)
   - [Phase 1: Formal Design Specification](./specs/egm/phase-1/design-spec.md)
+  - [Phase 2: Modular Window Manager & Settings App](./specs/egm/phase-2/design-spec.md)

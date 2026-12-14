@@ -51,6 +51,9 @@ public interface ISystemVolumeService {
     string? SystemDriveRoot { get; }
     IReadOnlyList<string> GetMountedDriveRoots();
     bool IsDriveReadOnly(string driveRootOrPath);
+    bool TryGetDriveSpace(string driveRoot, out ulong totalBytes, out ulong freeBytes);
+    bool TryGetCachedDriveSpace(string driveRoot, out ulong totalBytes, out ulong freeBytes, out bool isScanning);
+    void RequestDriveSpaceScan(string? driveRoot = null, bool forceRefresh = false);
     string ResolveToVfsPath(string path);
     string ToDisplayPath(string path);
 }

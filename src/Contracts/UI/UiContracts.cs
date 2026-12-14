@@ -81,6 +81,10 @@ public interface ICompositor {
     bool IsDirty { get; }
     UiRect DirtyBounds { get; }
     bool HasTrueTypeFont { get; }
+    int ScalePercent { get; }
+    int Scale(int logicalPx);
+    int ScaleFont(int logicalPx);
+    void SetClipRect(UiRect? clipRect);
     void BindDisplay();
     void UnbindDisplay();
     void SetFontBytes(byte[]? ttfBytes);

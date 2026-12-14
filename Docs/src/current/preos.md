@@ -1,6 +1,6 @@
 # Pre-OS Boot Menu and Shell
 
-* **Status:** Current / Phase 1 Baseline
+* **Status:** Current / Phase 2 Wave 2
 * **Scope:** Layer 2A boot countdown gate, maintenance shell, and DiskManager CLI
 * **Primary Source Paths:** `src/PreOs/BootMenu/`, `src/PreOs/Shell/`
 
@@ -22,7 +22,7 @@ Because `Bootloader/limine.conf` sets `timeout: 0`, `src/PreOs/BootMenu/BootMenu
 ### Filesystem and System Commands
 
 - Navigation and files: `ls`/`dir`, `cd`, `pwd`, `cat`/`type`, `tree`, `mkdir`, `rm`/`del`, `rmdir`, `write`
-- Volumes and diagnostics: `drives`, `space [drive:]` (runs `DiskSpaceQuery` via `AlarmManager` only while `PreOsShell` is active), `diskmanager`, `display [current | list | set <index|WxH|auto>]`, `clear`/`cls`, `halt`/`shutdown`
+- Volumes and diagnostics: `drives`, `space [drive:]` (runs `DiskSpaceQuery` via `AlarmManager`, using `SystemVolumeService.TryReadFastFat32Space` O(1) FAT32 FSInfo reads before falling back to `VfsManager.TryStatFs`, only while `PreOsShell` is active), `diskmanager`, `display [current | list | set <index|WxH|auto>]`, `clear`/`cls`, `halt`/`shutdown`
 
 `ListDirectory` inspects `FileInfo.Length` metadata directly rather than reading file contents into RAM.
 
@@ -31,7 +31,7 @@ Because `Bootloader/limine.conf` sets `timeout: 0`, `src/PreOs/BootMenu/BootMenu
 When `Contracts.OS` services are wired, `PreOsShell` exposes OS management under `os`:
 
 - `os yindows` — transitions display ownership to `UiSessionHost` (`LockScreen`).
-- `os timezone list | current | set <index|ID>` — views or updates the active Windows timezone via `ITimeService`.
+- `os timezone list | current | set <index|ID> | format 12|24` — views or updates the active Windows timezone and 12-hour/24-hour clock format via `ITimeService`.
 - `os reg list [prefix] | get <key> | set <key> <type:value> | del <key>` — inspects and edits `OsRegistry` (`str`, `int`, `bool`).
 - `os user list | add <name> [password] | passwd <name> [newPassword] | del <name>` — manages local accounts via `IAccountService`.
 - `os wallpaper desktop|lock image <path> | color <#RRGGBB>` — configures Desktop and Lock Screen backgrounds.

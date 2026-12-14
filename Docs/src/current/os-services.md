@@ -1,6 +1,6 @@
 # OS Services
 
-* **Status:** Current / Phase 1 Baseline
+* **Status:** Current / Phase 2 Wave 2
 * **Scope:** Layer 2B headless OS services (paths, Registry, accounts, sessions, time, assets, execution stubs)
 * **Primary Source Paths:** `src/OS/Paths/`, `src/OS/Registry/`, `src/OS/Accounts/`, `src/OS/Session/`, `src/OS/Time/`, `src/OS/Assets/`, `src/OS/Execution/`
 
@@ -25,18 +25,18 @@
 
 ## Local Accounts and Session State
 
-- **Accounts (`src/OS/Accounts/`)**: `AccountService` persists `UserAccount` records (`AccountId`, `Username`, `PrivilegeLevel`, `IsInteractive`, `PasswordSaltHex`, `PasswordHashHex`, `Pbkdf2Iterations`) in `accounts.reg.a` / `.b`. If zero accounts exist, it seeds an interactive, non-deletable `SYSTEM` account with an empty initial password (`Pbkdf2Iterations = 0`).
+- **Accounts (`src/OS/Accounts/`)**: `AccountService` persists `UserAccount` records (`AccountId`, `Username`, `PrivilegeLevel`, `IsInteractive`, `PasswordSaltHex`, `PasswordHashHex`, `Pbkdf2Iterations`) in `accounts.reg.a` / `.b`. If zero accounts exist, it seeds an interactive, non-deletable `SYSTEM` account with an empty initial password (`Pbkdf2Iterations = 0`). Supports toggling `Standard` / `Admin` roles and `IsInteractive` (`Login` vs. `UAC-Only` authentication-only admin accounts hidden from `LoginScreen`) via `UpdateAccount` and `VerifyCredentials`.
 - **NativeAOT Cryptography (`ManagedCrypto.cs`)**: Non-empty passwords are hashed with pure managed C# `ManagedSha256`, `ManagedHmacSha256`, and `ManagedPbkdf2` (`10,000` iterations, 16-byte salt) and verified in constant time, avoiding native `System.Security.Cryptography` P/Invoke dependencies. Salt generation mixes `HardwareClock` UTC ticks, a monotonic counter, and username bytes as a documented interim mechanism until HAL hardware RNG exists.
 - **Sessions (`src/OS/Session/SessionManager.cs`)**: Tracks `SessionState` (`SignedOut`, `Locked`, `Active`) and the signed-in `UserAccount?`, separating `Lock()` (keeps active user) from `SignOut()` (clears active user).
 
 ## Timezone Service (`ITimeService`)
 
-`src/OS/Time/TimeService.cs` wraps `TimeZones` and `TimeZoneCatalog.Generated.cs` (with tick clamping to `[DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks]` to prevent underflow). On first load, if `HKLM\System\TimeZone` is unset and `C:\System\Settings\timezone.txt` contains a valid catalog ID, `TimeService` imports it once into `OsRegistry`.
+`src/OS/Time/TimeService.cs` wraps `TimeZones` and `TimeZoneCatalog.Generated.cs` (with tick clamping to `[DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks]` to prevent underflow). Defaults to 12-hour AM/PM display and persists `HKLM\System\Time\Use24HourClock` across timezone changes (`TrySetUse24HourClock`). On first load, if `HKLM\System\TimeZone` is unset and `C:\System\Settings\timezone.txt` contains a valid catalog ID, `TimeService` imports it once into `OsRegistry`.
 
 ## Runtime Asset Seeding and Loading
 
 - `AssetSeederService.cs` scans mounted volumes for `\.yggdrasil-seed-manifest.txt` and copies any missing assets into `C:\Windows\...`.
-- `AssetService.cs` loads `segoeui.ttf` and PNG images (`<= 1920x1080`, `<= 16 MiB` ceiling) from disk, returning structured fallback results when files are missing or invalid.
+- `AssetService.cs` loads `segoeui.ttf` and PNG images (`<= 3840x2160`, `<= 16 MiB` ceiling) from disk, returning structured fallback results when files are missing or invalid.
 
 ## Execution-Layer Placeholders
 

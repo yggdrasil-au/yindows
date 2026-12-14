@@ -298,7 +298,7 @@ public sealed class PreOsShell : IPreOsHost {
         ShellOutput.WriteLine("  help                                        Show OS commands");
         ShellOutput.WriteLine("  back                                        Return to the main shell");
         ShellOutput.WriteLine("  yindows                                     Launch the graphical OS");
-        ShellOutput.WriteLine("  timezone list | current | set <index|ID>    Inspect or select timezone");
+        ShellOutput.WriteLine("  timezone list | current | set <id> | format 12|24  Inspect or configure time");
         ShellOutput.WriteLine("  reg list [prefix]                           List registry entries");
         ShellOutput.WriteLine("  reg get <key>                               Read a registry value");
         ShellOutput.WriteLine("  reg set <key> <str|int|bool>:<value>        Set a registry value and save");
@@ -336,14 +336,38 @@ public sealed class PreOsShell : IPreOsHost {
             DateTime utcNow = _timeService.GetUtcNow();
             DateTime localNow = _timeService.GetLocalNow();
             ShellOutput.WriteLine($"Timezone  : {_timeService.CurrentTimeZoneId} ({_timeService.CurrentTimeZoneDisplayName})");
-            ShellOutput.WriteLine($"Local time: {FormatDateTime(localNow)}");
-            ShellOutput.WriteLine($"UTC time  : {FormatDateTime(utcNow)}");
+            ShellOutput.WriteLine($"Clock Mode: {(_timeService.Use24HourClock ? "24-hour" : "12-hour (AM/PM)")}");
+            ShellOutput.WriteLine($"Local time: {localNow:yyyy-MM-dd} {_timeService.FormatTime(localNow, includeSeconds: true)}");
+            ShellOutput.WriteLine($"UTC time  : {utcNow:yyyy-MM-dd} {_timeService.FormatTime(utcNow, includeSeconds: true)}");
+            return;
+        }
+
+        const string formatPrefix = "format ";
+        if (arguments.StartsWith(formatPrefix, StringComparison.OrdinalIgnoreCase)) {
+            string modeArg = arguments.Substring(formatPrefix.Length).Trim();
+            bool use24Hour;
+            if (string.Equals(modeArg, "12", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(modeArg, "12h", StringComparison.OrdinalIgnoreCase)) {
+                use24Hour = false;
+            } else if (string.Equals(modeArg, "24", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(modeArg, "24h", StringComparison.OrdinalIgnoreCase)) {
+                use24Hour = true;
+            } else {
+                ShellOutput.WriteLine("Usage: timezone format <12 | 24>");
+                return;
+            }
+
+            if (_timeService.TrySetUse24HourClock(use24Hour, out string fmtError)) {
+                ShellOutput.WriteLine($"Clock format set to {(use24Hour ? "24-hour" : "12-hour (AM/PM)")}.");
+            } else {
+                ShellOutput.WriteLine($"Failed to set clock format: {fmtError}");
+            }
             return;
         }
 
         const string setPrefix = "set ";
         if (!arguments.StartsWith(setPrefix, StringComparison.OrdinalIgnoreCase)) {
-            ShellOutput.WriteLine("Usage: timezone list | current | set <index or quoted Windows ID>");
+            ShellOutput.WriteLine("Usage: timezone list | current | set <index or quoted Windows ID> | format <12|24>");
             return;
         }
 

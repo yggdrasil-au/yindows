@@ -30,7 +30,7 @@ public static class ShellLineEditor {
     };
 
     private static readonly string[] OsTimeZoneCommands = {
-        "list", "current", "set",
+        "list", "current", "set", "format",
     };
 
     private static readonly string[] OsRegCommands = {

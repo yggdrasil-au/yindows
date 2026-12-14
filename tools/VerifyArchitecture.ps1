@@ -97,6 +97,12 @@ function Get-LayerKey {
         }
         return 'UI'
     }
+    if ($top -eq 'Apps') {
+        if ($parts.Length -ge 2) {
+            return "Apps.$($parts[1])"
+        }
+        return 'Apps'
+    }
 
     return $top
 }
@@ -119,6 +125,7 @@ function Test-AllowedYggdrasilTarget {
     $parts = $sub -split '\.'
     $targetTop = $parts[0]
     $targetUiSub = if ($targetTop -eq 'UI' -and $parts.Length -ge 2) { "UI.$($parts[1])" } else { $targetTop }
+    $targetAppSub = if ($targetTop -eq 'Apps' -and $parts.Length -ge 2) { "Apps.$($parts[1])" } else { $targetTop }
 
     switch ($SourceLayer) {
         'Contracts' {
@@ -145,18 +152,25 @@ function Test-AllowedYggdrasilTarget {
         'UI.Desktop' {
             return $targetTop -eq 'Contracts' -or $targetUiSub -eq 'UI.Core' -or $targetUiSub -eq 'UI.Desktop'
         }
+        'UI.WindowManager' {
+            return $targetTop -eq 'Contracts' -or $targetUiSub -eq 'UI.Core' -or $targetUiSub -eq 'UI.WindowManager'
+        }
         'UI.Host' {
             return $targetTop -eq 'Contracts' -or
                 $targetUiSub -eq 'UI.Core' -or
                 $targetUiSub -eq 'UI.LockScreen' -or
                 $targetUiSub -eq 'UI.LoginScreen' -or
                 $targetUiSub -eq 'UI.Desktop' -or
+                $targetUiSub -eq 'UI.WindowManager' -or
                 $targetUiSub -eq 'UI.Host'
         }
         'Boot' {
             return $true
         }
         default {
+            if ($SourceLayer.StartsWith('Apps.', [System.StringComparison]::Ordinal)) {
+                return $targetTop -eq 'Contracts' -or $targetAppSub -eq $SourceLayer
+            }
             return $false
         }
     }

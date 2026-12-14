@@ -20,6 +20,7 @@ public sealed class TimeService : ITimeService {
     private readonly TimeZoneSummary[] _summaries;
 
     private TimeZoneDefinition _currentZone;
+    private bool _use24HourClock;
 
     /* :: :: Constructors :: START :: */
 
@@ -52,6 +53,7 @@ public sealed class TimeService : ITimeService {
 
     public string CurrentTimeZoneId => _currentZone.Id;
     public string CurrentTimeZoneDisplayName => _currentZone.DisplayName;
+    public bool Use24HourClock => _use24HourClock;
 
     /* :: :: Properties :: END :: */
     // //
@@ -73,7 +75,26 @@ public sealed class TimeService : ITimeService {
         return TimeZones.ConvertUtcToLocal(utcTime, _currentZone);
     }
 
+    public string FormatTime(DateTime localTime, bool includeSeconds = false) {
+        if (_use24HourClock) {
+            return includeSeconds
+                ? $"{localTime.Hour:D2}:{localTime.Minute:D2}:{localTime.Second:D2}"
+                : $"{localTime.Hour:D2}:{localTime.Minute:D2}";
+        }
+
+        int hour12 = localTime.Hour % 12;
+        if (hour12 == 0) {
+            hour12 = 12;
+        }
+        string meridiem = localTime.Hour >= 12 ? "PM" : "AM";
+        return includeSeconds
+            ? $"{hour12}:{localTime.Minute:D2}:{localTime.Second:D2} {meridiem}"
+            : $"{hour12}:{localTime.Minute:D2} {meridiem}";
+    }
+
     public void InitializeFromRegistry() {
+        _use24HourClock = _registry.GetBool(OsRegistryKeys.SystemUse24HourClock, false);
+
         if (_registry.TryGetEntry(OsRegistryKeys.SystemTimeZone, out RegistryEntry? existing)
             && existing is not null
             && !string.IsNullOrWhiteSpace(existing.RawValue)) {
@@ -138,6 +159,19 @@ public sealed class TimeService : ITimeService {
 
         TimeZoneDefinition zone = TimeZones.GetAt(oneBasedIndex - 1);
         return TrySetTimeZone(zone.Id, out error);
+    }
+
+    public bool TrySetUse24HourClock(bool use24Hour, out string error) {
+        _use24HourClock = use24Hour;
+        _registry.SetBool(OsRegistryKeys.SystemUse24HourClock, use24Hour);
+        if (!_registry.IsVolatileFallback && !_registry.Save()) {
+            _log?.Warning(LogSource, $"Clock format set to {(use24Hour ? "24-hour" : "12-hour")} in memory, but failed to persist to OsRegistry.");
+        } else {
+            _log?.Info(LogSource, $"Clock format set to {(use24Hour ? "24-hour" : "12-hour")}.");
+        }
+
+        error = string.Empty;
+        return true;
     }
 
     /* :: :: Public Methods :: END :: */

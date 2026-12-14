@@ -107,13 +107,19 @@ public static class DiskSpaceQuery {
         for (int index = 0; index < volumes.Count; index++) {
             VolumeRequest volume = volumes[index];
             try {
-                if (VfsManager.TryStatFs(volume.MountPoint, out VfsStatFs stats)) {
-                    ulong totalBytes = stats.Blocks * stats.BlockSize;
-                    ulong freeBytes = stats.AvailableBlocks * stats.BlockSize;
+                if (SystemVolumeService.TryReadFastFat32Space(volume.MountPoint, out ulong totalBytes, out ulong freeBytes, out _)) {
                     ulong usedBytes = totalBytes >= freeBytes ? totalBytes - freeBytes : 0;
                     double usedPercent = totalBytes > 0 ? (double)usedBytes * 100.0 / totalBytes : 0;
                     lines.Add($"{volume.Letter}: total {YVolumeManager.FormatSize(totalBytes)}, "
                         + $"used {YVolumeManager.FormatSize(usedBytes)}, free {YVolumeManager.FormatSize(freeBytes)} "
+                        + $"({usedPercent:0.0}% used)");
+                } else if (VfsManager.TryStatFs(volume.MountPoint, out VfsStatFs stats)) {
+                    ulong totalBytesFallback = stats.Blocks * stats.BlockSize;
+                    ulong freeBytesFallback = stats.AvailableBlocks * stats.BlockSize;
+                    ulong usedBytes = totalBytesFallback >= freeBytesFallback ? totalBytesFallback - freeBytesFallback : 0;
+                    double usedPercent = totalBytesFallback > 0 ? (double)usedBytes * 100.0 / totalBytesFallback : 0;
+                    lines.Add($"{volume.Letter}: total {YVolumeManager.FormatSize(totalBytesFallback)}, "
+                        + $"used {YVolumeManager.FormatSize(usedBytes)}, free {YVolumeManager.FormatSize(freeBytesFallback)} "
                         + $"({usedPercent:0.0}% used)");
                 } else {
                     lines.Add($"{volume.Letter}: could not read filesystem statistics at {volume.MountPoint}.");

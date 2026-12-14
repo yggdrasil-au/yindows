@@ -30,6 +30,9 @@
         <Compile Include="..\..\src\OS\Execution\OsPersonalities.cs" Link="Linked\OS\Execution\OsPersonalities.cs" />
         <Compile Include="..\..\src\UI\Core\LayoutPrimitives.cs" Link="Linked\UI\Core\LayoutPrimitives.cs" />
         <Compile Include="..\..\src\UI\Core\FallbackAssets.cs" Link="Linked\UI\Core\FallbackAssets.cs" />
+        <Compile Include="..\..\src\UI\WindowManager\**\*.cs" Link="Linked\UI\WindowManager\%(RecursiveDir)%(Filename)%(Extension)" />
+        <Compile Include="..\..\src\Apps\Settings\**\*.cs" Link="Linked\Apps\Settings\%(RecursiveDir)%(Filename)%(Extension)" />
+        <Compile Include="..\..\src\Apps\FileExplorer\**\*.cs" Link="Linked\Apps\FileExplorer\%(RecursiveDir)%(Filename)%(Extension)" />
     </ItemGroup>
 
 </Project>

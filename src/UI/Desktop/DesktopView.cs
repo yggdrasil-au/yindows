@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
@@ -13,8 +14,15 @@ public sealed class DesktopView : IUiScreen {
     private const uint StartMenuBorderArgb = 0xFF3A3A3Au;
     private const uint RailButtonSurfaceArgb = 0xFF2B2B2Bu;
     private const uint RailButtonHoverArgb = 0xFF3A3A3Au;
+    private const uint AppTileSurfaceArgb = 0xFF262629u;
+    private const uint AppTileHoverArgb = 0xFF37373Du;
+    private const uint AppTileAccentArgb = 0xFF0078D7u;
     private const uint PlaceholderTileBorderArgb = 0xFF3C3C3Cu;
     private const uint UserBadgeCircleArgb = 0xFF0078D7u;
+    private const uint TaskbarButtonFocusedArgb = 0xFF35353Au;
+    private const uint TaskbarButtonOpenArgb = 0xFF242428u;
+    private const uint TaskbarButtonHoverArgb = 0xFF3F3F46u;
+    private const uint TaskbarInactiveAccentArgb = 0xFF6B6B72u;
 
     /* :: :: Constants :: END :: */
     // //
@@ -23,6 +31,9 @@ public sealed class DesktopView : IUiScreen {
     private readonly ISessionManager _sessionManager;
     private readonly IAssetService _assetService;
     private readonly IKernelLog? _log;
+    private readonly IAppRegistry? _appRegistry;
+    private readonly IWindowManager? _windowManager;
+    private readonly ITimeService? _timeService;
 
     private ICompositor? _compositor;
     private int[] _startLogoPixels = FallbackAssets.StartLogoPixels;
@@ -32,12 +43,15 @@ public sealed class DesktopView : IUiScreen {
     private bool _fullRedrawNeeded = true;
     private bool _isStartMenuOpen;
     private DesktopHitTarget _hoveredTarget = DesktopHitTarget.None;
+    private int _hoveredAppIndex = -1;
+    private int _hoveredTaskbarIndex = -1;
     private int _lastYear = -1;
     private int _lastMonth = -1;
     private int _lastDay = -1;
     private int _lastHour = -1;
     private int _lastMinute = -1;
-    private string _trayTimeText = "00:00";
+    private bool _lastUse24Hour;
+    private string _trayTimeText = "12:00 AM";
     private string _trayDateText = "2026-12-12";
 
     /* :: :: Fields :: END :: */
@@ -47,14 +61,26 @@ public sealed class DesktopView : IUiScreen {
     public DesktopView(
         ISessionManager sessionManager,
         IAssetService assetService,
-        IKernelLog? log = null
+        IKernelLog? log = null,
+        IAppRegistry? appRegistry = null,
+        IWindowManager? windowManager = null,
+        ITimeService? timeService = null
     ) {
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _assetService = assetService ?? throw new ArgumentNullException(nameof(assetService));
         _log = log;
+        _appRegistry = appRegistry;
+        _windowManager = windowManager;
+        _timeService = timeService;
     }
 
     /* :: :: Constructor :: END :: */
+    // //
+    /* :: :: Properties :: START :: */
+
+    public bool LastInputConsumedByChrome { get; private set; }
+
+    /* :: :: Properties :: END :: */
     // //
     /* :: :: IUiScreen :: START :: */
 
@@ -63,11 +89,14 @@ public sealed class DesktopView : IUiScreen {
         _fullRedrawNeeded = true;
         _isStartMenuOpen = false;
         _hoveredTarget = DesktopHitTarget.None;
+        _hoveredAppIndex = -1;
+        _hoveredTaskbarIndex = -1;
         _lastYear = -1;
         _lastMonth = -1;
         _lastDay = -1;
         _lastHour = -1;
         _lastMinute = -1;
+        LastInputConsumedByChrome = false;
 
         ApplyDesktopBackground(compositor);
         LoadStartLogo();
@@ -82,14 +111,27 @@ public sealed class DesktopView : IUiScreen {
     public void OnExit() {
         _isStartMenuOpen = false;
         _hoveredTarget = DesktopHitTarget.None;
+        _hoveredAppIndex = -1;
+        _hoveredTaskbarIndex = -1;
+        LastInputConsumedByChrome = false;
         _compositor = null;
         _log?.Info("Desktop", "Exited Desktop.");
+    }
+
+    public void ReloadBackground(ICompositor compositor) {
+        if (compositor is null) {
+            return;
+        }
+        ApplyDesktopBackground(compositor);
+        _fullRedrawNeeded = true;
+        compositor.InvalidateAll();
     }
 
     public UiTransitionRequest Update(UiInputSnapshot input, DateTime localNow) {
         int screenWidth = _compositor?.Width ?? 1920;
         int screenHeight = _compositor?.Height ?? 1080;
         DesktopLayout layout = DesktopLayout.Create(screenWidth, screenHeight);
+        LastInputConsumedByChrome = false;
 
         if (HasTrayClockChanged(localNow)) {
             _lastYear = localNow.Year;
@@ -97,7 +139,10 @@ public sealed class DesktopView : IUiScreen {
             _lastDay = localNow.Day;
             _lastHour = localNow.Hour;
             _lastMinute = localNow.Minute;
-            _trayTimeText = FallbackAssets.FormatTimeHm(localNow);
+            _lastUse24Hour = _timeService?.Use24HourClock ?? false;
+            _trayTimeText = _timeService is not null
+                ? _timeService.FormatTime(localNow, includeSeconds: false)
+                : FallbackAssets.FormatTimeHm(localNow);
             _trayDateText = FallbackAssets.FormatTrayDate(localNow);
             _compositor?.Invalidate(layout.TrayClockRect);
         }
@@ -110,35 +155,91 @@ public sealed class DesktopView : IUiScreen {
             _hoveredTarget = normalizedHover;
         }
 
+        int newAppHover = _isStartMenuOpen ? HitTestStartMenuAppIndex(layout, input.MouseX, input.MouseY) : -1;
+        if (newAppHover != _hoveredAppIndex) {
+            _hoveredAppIndex = newAppHover;
+            _compositor?.Invalidate(layout.AppsPlaceholderRect);
+        }
+
+        int newTaskbarHover = HitTestTaskbarWindowIndex(layout, input.MouseX, input.MouseY);
+        if (newTaskbarHover != _hoveredTaskbarIndex) {
+            _hoveredTaskbarIndex = newTaskbarHover;
+            _compositor?.Invalidate(GetTaskbarStripRect(layout));
+        }
+
         for (int index = 0; index < input.Keys.Count; index++) {
             UiKeyPress key = input.Keys[index];
             if (key.IsWinKey || key.Key == ConsoleKey.LeftWindows || key.Key == ConsoleKey.RightWindows) {
                 ToggleStartMenu(layout);
+                LastInputConsumedByChrome = true;
             } else if (key.Key == ConsoleKey.Escape && _isStartMenuOpen) {
                 CloseStartMenu(layout);
+                LastInputConsumedByChrome = true;
             }
         }
 
+        if (_isStartMenuOpen) {
+            LastInputConsumedByChrome = true;
+        }
+
         if (input.LeftJustPressed) {
-            switch (hover) {
-                case DesktopHitTarget.StartButton:
-                    ToggleStartMenu(layout);
-                    break;
-                case DesktopHitTarget.LockAction:
-                    _isStartMenuOpen = false;
-                    return new UiTransitionRequest(UiTransitionIntent.ShowLock, "Start menu Lock");
-                case DesktopHitTarget.SignOutAction:
-                    _isStartMenuOpen = false;
-                    return new UiTransitionRequest(UiTransitionIntent.ShowLogin, "Start menu Sign Out");
-                case DesktopHitTarget.ReturnToPreOsAction:
-                    _isStartMenuOpen = false;
-                    return new UiTransitionRequest(UiTransitionIntent.ReturnToPreOs, "Start menu Return to PreOs");
-                case DesktopHitTarget.ShutdownAction:
-                    _isStartMenuOpen = false;
-                    return new UiTransitionRequest(UiTransitionIntent.Shutdown, "Start menu Shutdown");
-                case DesktopHitTarget.OutsideStartMenu:
-                    CloseStartMenu(layout);
-                    break;
+            if (hover == DesktopHitTarget.StartButton) {
+                ToggleStartMenu(layout);
+                LastInputConsumedByChrome = true;
+                return UiTransitionRequest.None;
+            }
+
+            if (_isStartMenuOpen) {
+                switch (hover) {
+                    case DesktopHitTarget.LockAction:
+                        _isStartMenuOpen = false;
+                        LastInputConsumedByChrome = true;
+                        return new UiTransitionRequest(UiTransitionIntent.ShowLock, "Start menu Lock");
+                    case DesktopHitTarget.SignOutAction:
+                        _isStartMenuOpen = false;
+                        LastInputConsumedByChrome = true;
+                        return new UiTransitionRequest(UiTransitionIntent.ShowLogin, "Start menu Sign Out");
+                    case DesktopHitTarget.ReturnToPreOsAction:
+                        _isStartMenuOpen = false;
+                        LastInputConsumedByChrome = true;
+                        return new UiTransitionRequest(UiTransitionIntent.ReturnToPreOs, "Start menu Return to PreOs");
+                    case DesktopHitTarget.ShutdownAction:
+                        _isStartMenuOpen = false;
+                        LastInputConsumedByChrome = true;
+                        return new UiTransitionRequest(UiTransitionIntent.Shutdown, "Start menu Shutdown");
+                    case DesktopHitTarget.StartMenuBody:
+                        if (newAppHover >= 0 && _appRegistry is not null && _windowManager is not null) {
+                            IReadOnlyList<IAppDescriptor> apps = _appRegistry.GetAll();
+                            if (newAppHover < apps.Count) {
+                                _windowManager.OpenApp(apps[newAppHover]);
+                                CloseStartMenu(layout);
+                                _compositor?.Invalidate(GetTaskbarStripRect(layout));
+                            }
+                        }
+                        LastInputConsumedByChrome = true;
+                        return UiTransitionRequest.None;
+                    case DesktopHitTarget.OutsideStartMenu:
+                        CloseStartMenu(layout);
+                        LastInputConsumedByChrome = true;
+                        return UiTransitionRequest.None;
+                }
+            }
+
+            if (layout.TaskbarRect.Contains(input.MouseX, input.MouseY)) {
+                LastInputConsumedByChrome = true;
+                if (newTaskbarHover >= 0 && _windowManager is not null) {
+                    IReadOnlyList<WindowSnapshot> windows = _windowManager.GetWindows();
+                    if (newTaskbarHover < windows.Count) {
+                        WindowSnapshot clickedWindow = windows[newTaskbarHover];
+                        if (clickedWindow.IsFocused && clickedWindow.State != WindowState.Minimized) {
+                            _windowManager.ToggleMinimize(clickedWindow.WindowId);
+                        } else {
+                            _windowManager.FocusWindow(clickedWindow.WindowId);
+                        }
+                        _compositor?.Invalidate(GetTaskbarStripRect(layout));
+                    }
+                }
+                return UiTransitionRequest.None;
             }
         }
 
@@ -146,10 +247,31 @@ public sealed class DesktopView : IUiScreen {
     }
 
     public void Render(ICompositor compositor) {
-        DesktopLayout layout = DesktopLayout.Create(compositor.Width, compositor.Height);
+        RenderBackgroundOnly(compositor);
+        RenderChromeOverlay(compositor);
+    }
 
+    public void RenderBackgroundOnly(ICompositor compositor) {
+        DesktopLayout layout = DesktopLayout.Create(compositor.Width, compositor.Height);
         if (_fullRedrawNeeded) {
             compositor.DrawBackground(layout.ScreenBounds);
+            return;
+        }
+
+        UiRect dirty = compositor.DirtyBounds;
+        if (dirty.Width <= 0 || dirty.Height <= 0 || dirty.Y >= layout.TaskbarRect.Y) {
+            return;
+        }
+
+        int bgHeight = Math.Min(dirty.Bottom, layout.TaskbarRect.Y) - dirty.Y;
+        if (bgHeight > 0) {
+            compositor.DrawBackground(new UiRect(dirty.X, dirty.Y, dirty.Width, bgHeight));
+        }
+    }
+
+    public void RenderChromeOverlay(ICompositor compositor) {
+        DesktopLayout layout = DesktopLayout.Create(compositor.Width, compositor.Height);
+        if (_fullRedrawNeeded) {
             RenderTaskbar(compositor, layout);
             if (_isStartMenuOpen) {
                 RenderStartMenu(compositor, layout);
@@ -161,15 +283,6 @@ public sealed class DesktopView : IUiScreen {
         UiRect dirty = compositor.DirtyBounds;
         if (dirty.Width <= 0 || dirty.Height <= 0) {
             return;
-        }
-
-        // Only restore wallpaper pixels for portions of the dirty rect above the taskbar
-        // when the Start menu closed or partially uncovered wallpaper.
-        if (!_isStartMenuOpen && dirty.Y < layout.TaskbarRect.Y) {
-            int bgHeight = Math.Min(dirty.Bottom, layout.TaskbarRect.Y) - dirty.Y;
-            if (bgHeight > 0) {
-                compositor.DrawBackground(new UiRect(dirty.X, dirty.Y, dirty.Width, bgHeight));
-            }
         }
 
         if (dirty.Intersects(layout.TaskbarRect)) {
@@ -194,7 +307,55 @@ public sealed class DesktopView : IUiScreen {
     private void RenderTaskbar(ICompositor compositor, DesktopLayout layout) {
         compositor.FillRect(layout.TaskbarRect, FallbackAssets.TaskbarBackgroundArgb);
         RenderStartButton(compositor, layout, drawBackground: false);
+        RenderTaskbarWindowStrip(compositor, layout);
         RenderTrayClock(compositor, layout, drawBackground: false);
+    }
+
+    private void RenderTaskbarWindowStrip(ICompositor compositor, DesktopLayout layout) {
+        if (_windowManager is null) {
+            return;
+        }
+
+        IReadOnlyList<WindowSnapshot> windows = _windowManager.GetWindows();
+        if (windows.Count == 0) {
+            return;
+        }
+
+        int fontSize = UiScaling.ScaleFont(13, layout.ScalePercent);
+        int textPad = UiScaling.Scale(10, layout.ScalePercent);
+        int accentHeight = Math.Max(2, UiScaling.Scale(3, layout.ScalePercent));
+        int textH = compositor.MeasureTextHeight(fontSize);
+
+        for (int index = 0; index < windows.Count; index++) {
+            UiRect btnRect = GetTaskbarWindowButtonRect(layout, index, windows.Count);
+            if (btnRect.Width <= 8) {
+                break;
+            }
+
+            WindowSnapshot window = windows[index];
+            uint fillArgb = window.IsFocused
+                ? TaskbarButtonFocusedArgb
+                : _hoveredTaskbarIndex == index
+                    ? TaskbarButtonHoverArgb
+                    : TaskbarButtonOpenArgb;
+
+            compositor.FillRect(btnRect, fillArgb);
+
+            uint accentArgb = window.IsFocused ? AppTileAccentArgb : TaskbarInactiveAccentArgb;
+            compositor.FillRect(
+                new UiRect(btnRect.X, btnRect.Bottom - accentHeight, btnRect.Width, accentHeight),
+                accentArgb
+            );
+
+            int maxTitleWidth = Math.Max(12, btnRect.Width - textPad * 2);
+            string label = ClipText(compositor, window.Title, fontSize, maxTitleWidth);
+            int textY = btnRect.Y + Math.Max(0, (btnRect.Height - accentHeight - textH) / 2);
+            uint textArgb = window.State == WindowState.Minimized
+                ? FallbackAssets.TextSecondaryArgb
+                : FallbackAssets.TextPrimaryArgb;
+
+            compositor.DrawText(label, btnRect.X + textPad, textY, fontSize, textArgb);
+        }
     }
 
     private void RenderStartButton(ICompositor compositor, DesktopLayout layout, bool drawBackground) {
@@ -290,29 +451,59 @@ public sealed class DesktopView : IUiScreen {
 
         int pad = UiScaling.Scale(18, layout.ScalePercent);
         compositor.DrawText(
-            "Applications (Phase 2+)",
+            "Applications",
             layout.AppsPlaceholderRect.X + pad,
             layout.AppsPlaceholderRect.Y + pad,
             layout.HeaderFontSize,
             FallbackAssets.TextSecondaryArgb
         );
 
-        int tileWidth = Math.Max(48, (layout.AppsPlaceholderRect.Width - pad * 3) / 2);
-        int tileHeight = UiScaling.Scale(76, layout.ScalePercent);
-        int tileTop = layout.AppsPlaceholderRect.Y + pad + compositor.MeasureTextHeight(layout.HeaderFontSize) + UiScaling.Scale(14, layout.ScalePercent);
-        for (int row = 0; row < 2; row++) {
-            for (int col = 0; col < 2; col++) {
-                UiRect tileRect = new(
-                    layout.AppsPlaceholderRect.X + pad + col * (tileWidth + pad),
-                    tileTop + row * (tileHeight + pad),
-                    tileWidth,
-                    tileHeight
-                );
-                if (tileRect.Right <= layout.AppsPlaceholderRect.Right - 8 &&
-                    tileRect.Bottom <= layout.AppsPlaceholderRect.Bottom - 8) {
-                    compositor.DrawRectOutline(tileRect, PlaceholderTileBorderArgb, 1);
+        IReadOnlyList<IAppDescriptor>? apps = _appRegistry?.GetAll();
+        if (apps is null || apps.Count == 0) {
+            int emptyTileW = Math.Max(48, (layout.AppsPlaceholderRect.Width - pad * 3) / 2);
+            int emptyTileH = UiScaling.Scale(76, layout.ScalePercent);
+            int emptyTileTop = layout.AppsPlaceholderRect.Y + pad + compositor.MeasureTextHeight(layout.HeaderFontSize) + UiScaling.Scale(14, layout.ScalePercent);
+            for (int row = 0; row < 2; row++) {
+                for (int col = 0; col < 2; col++) {
+                    UiRect emptyRect = new(
+                        layout.AppsPlaceholderRect.X + pad + col * (emptyTileW + pad),
+                        emptyTileTop + row * (emptyTileH + pad),
+                        emptyTileW,
+                        emptyTileH
+                    );
+                    if (emptyRect.Right <= layout.AppsPlaceholderRect.Right - 8
+                        && emptyRect.Bottom <= layout.AppsPlaceholderRect.Bottom - 8) {
+                        compositor.DrawRectOutline(emptyRect, PlaceholderTileBorderArgb, 1);
+                    }
                 }
             }
+            return;
+        }
+
+        int nameFont = UiScaling.ScaleFont(15, layout.ScalePercent);
+        int catFont = UiScaling.ScaleFont(13, layout.ScalePercent);
+        int innerPad = UiScaling.Scale(10, layout.ScalePercent);
+        int barHeight = Math.Max(3, UiScaling.Scale(4, layout.ScalePercent));
+        int nameHeight = compositor.MeasureTextHeight(nameFont);
+
+        for (int index = 0; index < apps.Count; index++) {
+            UiRect tileRect = GetStartMenuAppTileRect(layout, compositor, index);
+            if (tileRect.Width <= 0 || tileRect.Right > layout.AppsPlaceholderRect.Right - 8
+                || tileRect.Bottom > layout.AppsPlaceholderRect.Bottom - 8) {
+                continue;
+            }
+
+            bool isHovered = _hoveredAppIndex == index;
+            compositor.FillRect(tileRect, isHovered ? AppTileHoverArgb : AppTileSurfaceArgb);
+            compositor.DrawRectOutline(tileRect, isHovered ? AppTileAccentArgb : StartMenuBorderArgb, 1);
+            compositor.FillRect(new UiRect(tileRect.X, tileRect.Y, tileRect.Width, barHeight), AppTileAccentArgb);
+
+            IAppDescriptor app = apps[index];
+            string title = ClipText(compositor, app.DisplayName, nameFont, Math.Max(16, tileRect.Width - innerPad * 2));
+            string category = ClipText(compositor, app.Category, catFont, Math.Max(16, tileRect.Width - innerPad * 2));
+
+            compositor.DrawText(title, tileRect.X + innerPad, tileRect.Y + barHeight + innerPad, nameFont, FallbackAssets.TextPrimaryArgb);
+            compositor.DrawText(category, tileRect.X + innerPad, tileRect.Y + barHeight + innerPad + nameHeight + UiScaling.Scale(4, layout.ScalePercent), catFont, FallbackAssets.TextSecondaryArgb);
         }
     }
 
@@ -332,6 +523,98 @@ public sealed class DesktopView : IUiScreen {
     }
 
     /* :: :: Rendering Helpers :: END :: */
+    // //
+    /* :: :: Layout & Hit Helpers :: START :: */
+
+    private UiRect GetTaskbarStripRect(DesktopLayout layout) {
+        int gap = UiScaling.Scale(8, layout.ScalePercent);
+        int startX = layout.StartButtonRect.Right + gap;
+        int endX = layout.TrayClockRect.X - gap;
+        return new UiRect(startX, layout.TaskbarRect.Y, Math.Max(0, endX - startX), layout.TaskbarRect.Height);
+    }
+
+    private UiRect GetTaskbarWindowButtonRect(DesktopLayout layout, int index, int windowCount) {
+        UiRect strip = GetTaskbarStripRect(layout);
+        if (windowCount <= 0 || strip.Width <= 0) {
+            return new UiRect(0, 0, 0, 0);
+        }
+
+        int gap = UiScaling.Scale(4, layout.ScalePercent);
+        int maxW = UiScaling.Scale(184, layout.ScalePercent);
+        int minW = UiScaling.Scale(44, layout.ScalePercent);
+        int availablePerButton = (strip.Width - gap * Math.Max(0, windowCount - 1)) / windowCount;
+        int btnWidth = Math.Clamp(availablePerButton, Math.Min(minW, strip.Width), maxW);
+        int btnHeight = Math.Max(8, layout.TaskbarRect.Height - UiScaling.Scale(4, layout.ScalePercent));
+        int btnY = layout.TaskbarRect.Y + UiScaling.Scale(2, layout.ScalePercent);
+        int btnX = strip.X + index * (btnWidth + gap);
+        if (btnX + btnWidth > strip.Right) {
+            return new UiRect(0, 0, 0, 0);
+        }
+        return new UiRect(btnX, btnY, btnWidth, btnHeight);
+    }
+
+    private int HitTestTaskbarWindowIndex(DesktopLayout layout, int mouseX, int mouseY) {
+        if (_windowManager is null || !layout.TaskbarRect.Contains(mouseX, mouseY)) {
+            return -1;
+        }
+
+        IReadOnlyList<WindowSnapshot> windows = _windowManager.GetWindows();
+        for (int index = 0; index < windows.Count; index++) {
+            UiRect rect = GetTaskbarWindowButtonRect(layout, index, windows.Count);
+            if (rect.Contains(mouseX, mouseY)) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private UiRect GetStartMenuAppTileRect(DesktopLayout layout, ICompositor? compositor, int index) {
+        int pad = UiScaling.Scale(18, layout.ScalePercent);
+        int headerH = compositor is not null ? compositor.MeasureTextHeight(layout.HeaderFontSize) : UiScaling.ScaleFont(16, layout.ScalePercent);
+        int tileWidth = Math.Max(48, (layout.AppsPlaceholderRect.Width - pad * 3) / 2);
+        int tileHeight = UiScaling.Scale(76, layout.ScalePercent);
+        int tileTop = layout.AppsPlaceholderRect.Y + pad + headerH + UiScaling.Scale(14, layout.ScalePercent);
+
+        int row = index / 2;
+        int col = index % 2;
+        return new UiRect(
+            layout.AppsPlaceholderRect.X + pad + col * (tileWidth + pad),
+            tileTop + row * (tileHeight + pad),
+            tileWidth,
+            tileHeight
+        );
+    }
+
+    private int HitTestStartMenuAppIndex(DesktopLayout layout, int mouseX, int mouseY) {
+        if (!_isStartMenuOpen || _appRegistry is null || !layout.AppsPlaceholderRect.Contains(mouseX, mouseY)) {
+            return -1;
+        }
+
+        IReadOnlyList<IAppDescriptor> apps = _appRegistry.GetAll();
+        for (int index = 0; index < apps.Count; index++) {
+            UiRect tileRect = GetStartMenuAppTileRect(layout, _compositor, index);
+            if (tileRect.Right <= layout.AppsPlaceholderRect.Right - 8
+                && tileRect.Bottom <= layout.AppsPlaceholderRect.Bottom - 8
+                && tileRect.Contains(mouseX, mouseY)) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private static string ClipText(ICompositor compositor, string text, int fontSize, int maxWidth) {
+        if (compositor.MeasureTextWidth(text, fontSize) <= maxWidth) {
+            return text;
+        }
+
+        int len = text.Length;
+        while (len > 1 && compositor.MeasureTextWidth(text.Substring(0, len) + "...", fontSize) > maxWidth) {
+            len--;
+        }
+        return len > 1 ? text.Substring(0, len) + "..." : text.Substring(0, 1);
+    }
+
+    /* :: :: Layout & Hit Helpers :: END :: */
     // //
     /* :: :: Asset & State Helpers :: START :: */
 
@@ -369,6 +652,7 @@ public sealed class DesktopView : IUiScreen {
 
     private void ToggleStartMenu(DesktopLayout layout) {
         _isStartMenuOpen = !_isStartMenuOpen;
+        _hoveredAppIndex = -1;
         _compositor?.Invalidate(layout.StartMenuRect);
         _compositor?.Invalidate(layout.StartButtonRect);
     }
@@ -376,12 +660,15 @@ public sealed class DesktopView : IUiScreen {
     private void CloseStartMenu(DesktopLayout layout) {
         _isStartMenuOpen = false;
         _hoveredTarget = DesktopHitTarget.None;
+        _hoveredAppIndex = -1;
         _compositor?.Invalidate(layout.StartMenuRect);
         _compositor?.Invalidate(layout.StartButtonRect);
     }
 
     private bool HasTrayClockChanged(DateTime localNow) {
-        return localNow.Minute != _lastMinute
+        bool use24Hour = _timeService?.Use24HourClock ?? false;
+        return use24Hour != _lastUse24Hour
+            || localNow.Minute != _lastMinute
             || localNow.Hour != _lastHour
             || localNow.Day != _lastDay
             || localNow.Month != _lastMonth

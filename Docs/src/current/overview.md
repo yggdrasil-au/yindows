@@ -1,10 +1,10 @@
 # System Overview
 
-* **Status:** Current / Phase 1 Baseline
-* **Scope:** High-level architecture, runtime model, and subsystem map for YggdrasilOS Phase 1
-* **Primary Source Paths:** `src/Contracts/`, `src/Kernel/`, `src/PreOs/`, `src/OS/`, `src/UI/`, `src/Boot/`, `src/Kernel.cs`
+* **Status:** Current / Phase 2 Wave 2
+* **Scope:** High-level architecture, runtime model, and subsystem map for YggdrasilOS
+* **Primary Source Paths:** `src/Contracts/`, `src/Kernel/`, `src/PreOs/`, `src/OS/`, `src/UI/`, `src/Apps/`, `src/Boot/`, `src/Kernel.cs`
 
-YggdrasilOS is a .NET 10 Cosmos Gen 3 operating system kernel compiled to a NativeAOT binary (`Cosmos.Sdk/3.0.89`). It boots via Limine in a Ring-0 single address space at a fixed `1920x1080x32` linear framebuffer resolution, targeting x64 as the primary architecture while keeping C# sources under `src/` architecture-neutral for ARM64 compilation.
+YggdrasilOS is a .NET 10 Cosmos Gen 3 operating system kernel compiled to a NativeAOT binary (`Cosmos.Sdk/3.0.101`). It boots via Limine in a Ring-0 single address space with dynamic EDID/VMSVGA framebuffer resolution (`1280x720` up to `3840x2160x32` with proportional `UiScaling`), targeting x64 as the primary architecture while keeping C# sources under `src/` architecture-neutral for ARM64 compilation.
 
 ## Core Design Principles
 
@@ -18,13 +18,13 @@ YggdrasilOS is a .NET 10 Cosmos Gen 3 operating system kernel compiled to a Nati
 
 | Layer | Folder | Responsibilities |
 | --- | --- | --- |
-| Layer 0 | `src/Contracts/` | Zero-dependency interfaces, DTOs, and enums for `Boot`, `Kernel`, `OS`, and `UI`. |
-| Layer 1 | `src/Kernel/` | Hardware clock, `Power.Shutdown()` control, `DisplayModeController`, `KernelLogger`, `DiskFormatter`, `YVolumeManager`/`YindowsIO`, and `NetworkClock`. |
-| Layer 2A | `src/PreOs/` | 10-second `BootMenuController`, `PreOsShell` command interpreter, `PreOsConsoleLogSink`, `DiskManagerCli`, and background `DiskSpaceQuery`. |
-| Layer 2B | `src/OS/` | Canonical paths (`OsPaths`), crash-safe A/B `OsRegistryService`, `AccountService` (`SYSTEM` default, managed PBKDF2-HMAC-SHA256), `SessionManager`, `TimeService`, `AssetSeederService`, `AssetService`, and execution-layer placeholders. |
-| Layer 3 | `src/UI/` | `SharedCompositor`, `InputRouter`, `LayoutPrimitives`, `FallbackAssets`, isolated `LockScreenView`/`LoginScreenView`/`DesktopView`, and `UiSessionHost`. |
+| Layer 0 | `src/Contracts/` | Zero-dependency interfaces, DTOs, enums, `EdidParser`, and `Fat32SpaceParser` for `Boot`, `Kernel`, `OS`, and `UI`. |
+| Layer 1 | `src/Kernel/` | Hardware clock, `Power.Shutdown()` control, `DisplayModeController` (EDID/VMSVGA telemetry), `KernelLogger`, `DiskFormatter`, `YVolumeManager`/`YindowsIO`, and `NetworkClock`. |
+| Layer 2A | `src/PreOs/` | 10-second `BootMenuController`, `PreOsShell` command interpreter, `PreOsConsoleLogSink`, `DiskManagerCli`, and `DiskSpaceQuery`. |
+| Layer 2B | `src/OS/` | Canonical paths (`OsPaths`), crash-safe A/B `OsRegistryService`, `AccountService` (`SYSTEM` default + `UAC-Only` admins, managed PBKDF2-HMAC-SHA256), `SessionManager`, `TimeService`, `AssetSeederService`, `AssetService`, and execution-layer placeholders. |
+| Layer 3 | `src/UI/`, `src/Apps/` | `SharedCompositor` (`SetClipRect` & `UiScaling`), `InputRouter`, `LayoutPrimitives`, `FallbackAssets`, `UI.WindowManager`, isolated `LockScreenView`/`LoginScreenView`/`DesktopView`, `UiSessionHost`, and Contracts-only GUI apps (`Settings`, `FileExplorer`). |
 | Layer 4 | `src/Boot/` | Compile-time typed `KernelServices` container and `BootCoordinator` main loop invoked by `src/Kernel.cs`. |
 
-## Phase 1 Boundaries
+## Current Ring-0 Boundaries
 
-In Phase 1, all code executes in Ring 0 with no MMU user-mode process isolation, syscall boundary, or per-file ACL enforcement (`SYSTEM` holds full privileges). Executable format detection and OS personality dispatch exist as bounds-safe inspection contracts (`NotExecutedInPhase1`) rather than a live program loader.
+Currently, all code executes in Ring 0 with no MMU user-mode process isolation, syscall boundary, or per-file ACL enforcement (`SYSTEM` and `Admin` hold full privileges, while `Standard` users require UAC elevation for administrative actions). Executable format detection and OS personality dispatch exist as bounds-safe inspection contracts (`NotExecutedInPhase1`) rather than a live program loader.

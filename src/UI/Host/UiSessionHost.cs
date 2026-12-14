@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using yggdrasilKernel.Contracts.Boot;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
@@ -32,8 +33,12 @@ public sealed class UiSessionHost : IUiSessionHost {
     private readonly IAssetService _assetService;
     private readonly ITimeService _timeService;
     private readonly IKernelLog? _log;
+    private readonly IWindowManager? _windowManager;
+    private readonly IAppRegistry? _appRegistry;
+    private readonly Action? _onDisplayRefresh;
 
     private IUiScreen? _activeScreen;
+    private DesktopView? _desktopView;
     private ScreenKind _currentKind;
     private bool _assetsLoadedForSession;
     private int _lastMouseX = -1;
@@ -50,7 +55,10 @@ public sealed class UiSessionHost : IUiSessionHost {
         IAccountService accountService,
         IAssetService assetService,
         ITimeService timeService,
-        IKernelLog? log = null
+        IKernelLog? log = null,
+        IWindowManager? windowManager = null,
+        IAppRegistry? appRegistry = null,
+        Action? onDisplayRefresh = null
     ) {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _inputService = inputService ?? throw new ArgumentNullException(nameof(inputService));
@@ -59,6 +67,9 @@ public sealed class UiSessionHost : IUiSessionHost {
         _assetService = assetService ?? throw new ArgumentNullException(nameof(assetService));
         _timeService = timeService ?? throw new ArgumentNullException(nameof(timeService));
         _log = log;
+        _windowManager = windowManager;
+        _appRegistry = appRegistry;
+        _onDisplayRefresh = onDisplayRefresh;
     }
 
     /* :: :: Constructor :: END :: */
@@ -69,6 +80,7 @@ public sealed class UiSessionHost : IUiSessionHost {
         _log?.Info("UiSessionHost", "Starting graphical UI session.");
         _compositor.BindDisplay();
         _inputService.ConfigureBounds(_compositor.Width, _compositor.Height);
+        UpdateWindowWorkArea();
 
         if (!_assetsLoadedForSession) {
             LoadSharedChromeAssets();
@@ -89,6 +101,7 @@ public sealed class UiSessionHost : IUiSessionHost {
             _activeScreen.OnExit();
             _activeScreen = null;
         }
+        _desktopView = null;
         _currentKind = ScreenKind.None;
         _inputService.DrainQueues();
         _compositor.UnbindDisplay();
@@ -109,11 +122,13 @@ public sealed class UiSessionHost : IUiSessionHost {
         switch (request.Intent) {
             case UiTransitionIntent.ReturnToPreOs:
                 _log?.Info("UiSessionHost", $"Returning to PreOs: {request.Reason ?? "requested"}.");
+                _windowManager?.CloseAll();
                 StopSession();
                 return UiHostAction.ReturnToPreOs;
 
             case UiTransitionIntent.Shutdown:
                 _log?.Info("UiSessionHost", $"Initiating shutdown: {request.Reason ?? "requested"}.");
+                _windowManager?.CloseAll();
                 StopSession();
                 return UiHostAction.Shutdown;
 
@@ -124,6 +139,7 @@ public sealed class UiSessionHost : IUiSessionHost {
 
             case UiTransitionIntent.ShowLogin:
                 if (_currentKind == ScreenKind.Desktop) {
+                    _windowManager?.CloseAll();
                     _sessionManager.SignOut();
                 }
                 SwitchToScreen(ScreenKind.LoginScreen);
@@ -138,9 +154,19 @@ public sealed class UiSessionHost : IUiSessionHost {
             return UiHostAction.ReturnToPreOs;
         }
 
+        if (_currentKind == ScreenKind.Desktop && _desktopView is not null && _windowManager is not null) {
+            UpdateDesktopWindowLayer(input, localNow);
+        }
+
         bool cursorMoved = input.MouseX != _lastMouseX || input.MouseY != _lastMouseY;
         if (_compositor.IsDirty) {
-            _activeScreen.Render(_compositor);
+            if (_currentKind == ScreenKind.Desktop && _desktopView is not null && _windowManager is not null) {
+                _desktopView.RenderBackgroundOnly(_compositor);
+                _windowManager.Render(_compositor);
+                _desktopView.RenderChromeOverlay(_compositor);
+            } else {
+                _activeScreen.Render(_compositor);
+            }
         }
 
         if (_compositor.IsDirty || cursorMoved) {
@@ -194,18 +220,80 @@ public sealed class UiSessionHost : IUiSessionHost {
 
         _inputService.DrainQueues();
 
-        IUiScreen nextScreen = targetKind switch {
-            ScreenKind.LockScreen => new LockScreenView(_assetService, _log),
-            ScreenKind.LoginScreen => new LoginScreenView(_accountService, _sessionManager, _assetService, _log),
-            ScreenKind.Desktop => new DesktopView(_sessionManager, _assetService, _log),
-            _ => throw new ArgumentOutOfRangeException(nameof(targetKind), "Unknown UI screen kind."),
-        };
+        IUiScreen nextScreen;
+        if (targetKind == ScreenKind.Desktop) {
+            DesktopView desktop = new(_sessionManager, _assetService, _log, _appRegistry, _windowManager, _timeService);
+            _desktopView = desktop;
+            nextScreen = desktop;
+            UpdateWindowWorkArea();
+        } else {
+            _desktopView = null;
+            nextScreen = targetKind switch {
+                ScreenKind.LockScreen => new LockScreenView(_assetService, _log, _timeService),
+                ScreenKind.LoginScreen => new LoginScreenView(_accountService, _sessionManager, _assetService, _log),
+                _ => throw new ArgumentOutOfRangeException(nameof(targetKind), "Unknown UI screen kind."),
+            };
+        }
 
         _currentKind = targetKind;
         _activeScreen = nextScreen;
         _activeScreen.OnEnter(_compositor);
         _lastMouseX = -1;
         _lastMouseY = -1;
+    }
+
+    private void UpdateDesktopWindowLayer(UiInputSnapshot input, DateTime localNow) {
+        if (_desktopView is null || _windowManager is null) {
+            return;
+        }
+
+        IReadOnlyList<WindowSnapshot> before = _windowManager.GetWindows();
+        int beforeCount = before.Count;
+        int beforeMinimized = CountMinimized(before);
+        int? beforeFocus = _windowManager.FocusedWindowId;
+
+        if (!_desktopView.LastInputConsumedByChrome) {
+            _windowManager.Update(input, localNow);
+        }
+
+        if (_windowManager.ConsumeDisplayRefreshRequest()) {
+            _onDisplayRefresh?.Invoke();
+            _compositor.BindDisplay();
+            _inputService.ConfigureBounds(_compositor.Width, _compositor.Height);
+            UpdateWindowWorkArea();
+            _desktopView.ReloadBackground(_compositor);
+            _compositor.InvalidateAll();
+        } else if (_windowManager.ConsumeBackgroundRefreshRequest()) {
+            _desktopView.ReloadBackground(_compositor);
+        }
+
+        IReadOnlyList<WindowSnapshot> after = _windowManager.GetWindows();
+        int afterMinimized = CountMinimized(after);
+        if (after.Count != beforeCount
+            || afterMinimized != beforeMinimized
+            || _windowManager.FocusedWindowId != beforeFocus) {
+            DesktopLayout layout = DesktopLayout.Create(_compositor.Width, _compositor.Height);
+            _compositor.Invalidate(layout.TaskbarRect);
+        }
+    }
+
+    private static int CountMinimized(IReadOnlyList<WindowSnapshot> windows) {
+        int count = 0;
+        for (int index = 0; index < windows.Count; index++) {
+            if (windows[index].State == WindowState.Minimized) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void UpdateWindowWorkArea() {
+        if (_windowManager is null) {
+            return;
+        }
+
+        DesktopLayout layout = DesktopLayout.Create(_compositor.Width, _compositor.Height);
+        _windowManager.SetWorkArea(new UiRect(0, 0, _compositor.Width, layout.TaskbarRect.Y));
     }
 
     /* :: :: Internal Helpers :: END :: */

@@ -37,6 +37,7 @@ public interface IUiScreen {
 }
 ```
 
-- `LockScreenView`, `LoginScreenView`, and `DesktopView` implement `IUiScreen` and have zero compile-time references to one another.
-- Screens never call `DisplayModeController` or instantiate successor screens directly; they return typed `UiTransitionIntent` values (`None`, `ShowLock`, `ShowLogin`, `ShowDesktop`, `ReturnToPreOs`, `Shutdown`).
+- `LockScreenView`, `LoginScreenView`, `DesktopView`, and `WindowManagerService` have zero compile-time references to one another.
+- Windows draw client areas inside `ICompositor.SetClipRect(clientBounds)` using proportional `ICompositor.Scale` / `ScaleFont` metrics so apps in `src/Apps/` never depend on `UI.Core`.
+- Screens never call `DisplayModeController` or instantiate successor screens directly; they return typed `UiTransitionIntent` values (`None`, `ShowLock`, `ShowLogin`, `ShowDesktop`, `ReturnToPreOs`, `Shutdown`), while `WindowManagerService` signals `RequestDisplayRefresh()` / `RequestBackgroundRefresh()` back to `UiSessionHost`.
 - `UiSessionHost` owns screen creation/teardown and calls `IInputService.DrainInputQueues()` on every transition so keypresses (such as dismissing `LockScreen` with `Enter`) cannot leak into `LoginScreen`.

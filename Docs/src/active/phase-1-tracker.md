@@ -1,7 +1,7 @@
 # Phase 1 Milestone Tracker
 
-* **Status:** Active / Phase 1
-* **Scope:** Sequenced Phase 1 delivery milestones (`M0`–`M7`) and verification gates
+* **Status:** Completed / Phase 1 Baseline
+* **Scope:** Sequenced Phase 1 delivery milestones (`M0`–`M7`) plus post-M7 Cosmos `3.0.101` upgrade, DPI scaling, WHPX acceleration, and PreOS `display` support
 * **Reference Spec:** [Phase 1 Formal Design Specification](../specs/egm/phase-1/design-spec.md)
 
 Phase 1 converts YggdrasilOS from a statically coupled prototype into an acyclic 5-layer system with an independent `PreOs`, crash-safe `OsRegistry` and local accounts, staged Windows 10 visual assets, isolated `LockScreen`/`LoginScreen`/`Desktop` components, execution-layer inspection seams, and a 5-part `mdBook` site.

@@ -18,6 +18,7 @@ public sealed class LockScreenView : IUiScreen {
 
     private readonly IAssetService _assetService;
     private readonly IKernelLog? _log;
+    private readonly ITimeService? _timeService;
 
     private ICompositor? _compositor;
     private bool _fullRedrawNeeded = true;
@@ -26,16 +27,18 @@ public sealed class LockScreenView : IUiScreen {
     private int _lastDay = -1;
     private int _lastHour = -1;
     private int _lastMinute = -1;
-    private string _timeText = "00:00";
+    private bool _lastUse24Hour;
+    private string _timeText = "12:00 AM";
     private string _dateText = "Saturday, December 12";
 
     /* :: :: Fields :: END :: */
     // //
     /* :: :: Constructor :: START :: */
 
-    public LockScreenView(IAssetService assetService, IKernelLog? log = null) {
+    public LockScreenView(IAssetService assetService, IKernelLog? log = null, ITimeService? timeService = null) {
         _assetService = assetService ?? throw new ArgumentNullException(nameof(assetService));
         _log = log;
+        _timeService = timeService;
     }
 
     /* :: :: Constructor :: END :: */
@@ -72,7 +75,10 @@ public sealed class LockScreenView : IUiScreen {
             _lastDay = localNow.Day;
             _lastHour = localNow.Hour;
             _lastMinute = localNow.Minute;
-            _timeText = FallbackAssets.FormatTimeHm(localNow);
+            _lastUse24Hour = _timeService?.Use24HourClock ?? false;
+            _timeText = _timeService is not null
+                ? _timeService.FormatTime(localNow, includeSeconds: false)
+                : FallbackAssets.FormatTimeHm(localNow);
             _dateText = FallbackAssets.FormatLockDate(localNow);
 
             if (_compositor is not null) {
@@ -148,7 +154,9 @@ public sealed class LockScreenView : IUiScreen {
     }
 
     private bool HasDisplayedClockChanged(DateTime localNow) {
-        return localNow.Minute != _lastMinute
+        bool use24Hour = _timeService?.Use24HourClock ?? false;
+        return use24Hour != _lastUse24Hour
+            || localNow.Minute != _lastMinute
             || localNow.Hour != _lastHour
             || localNow.Day != _lastDay
             || localNow.Month != _lastMonth

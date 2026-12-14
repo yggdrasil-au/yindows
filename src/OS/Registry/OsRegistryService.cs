@@ -12,6 +12,7 @@ namespace yggdrasilKernel.OS.Registry;
 public static class OsRegistryKeys {
     public const string BootTimeoutSeconds = @"HKLM\Boot\TimeoutSeconds";
     public const string SystemTimeZone = @"HKLM\System\TimeZone";
+    public const string SystemUse24HourClock = @"HKLM\System\Time\Use24HourClock";
     public const string DesktopBackgroundMode = @"HKLM\System\Desktop\BackgroundMode";
     public const string DesktopBackgroundColor = @"HKLM\System\Desktop\BackgroundColor";
     public const string DesktopWallpaperPath = @"HKLM\System\Desktop\WallpaperPath";
