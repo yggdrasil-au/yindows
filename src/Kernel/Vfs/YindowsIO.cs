@@ -125,11 +125,9 @@ public static class YVolumeManager {
         }
 
         List<Partition> volumes = new();
-        List<ulong> deviceKeys = new();
         devices = StorageManager.Devices;
         for (int deviceIndex = 0; deviceIndex < devices.Count; deviceIndex++) {
             IBlockDevice device = devices[deviceIndex];
-            ulong deviceKey = GetDeviceKey(device);
             IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(device);
             for (int partitionIndex = 0; partitionIndex < partitions.Count; partitionIndex++) {
                 Partition partition = partitions[partitionIndex];
@@ -137,7 +135,6 @@ public static class YVolumeManager {
                     continue;
                 }
                 volumes.Add(partition);
-                deviceKeys.Add(deviceKey);
             }
         }
 
@@ -157,7 +154,17 @@ public static class YVolumeManager {
             LogMessage(LogLevel.Info, $"Mounted {partition.Name} at {mount.MountPoint}");
         }
 
-        List<DriveRecord> fileRecords = ReadRegistryFiles(mountPaths, mounted, volumes);
+        ulong[] volumeKeys = new ulong[volumes.Count];
+        ulong[] legacyKeys = new ulong[volumes.Count];
+        for (int index = 0; index < volumes.Count; index++) {
+            if (!mounted[index]) {
+                continue;
+            }
+            volumeKeys[index] = GetPartitionIdentityKey(volumes[index]);
+            legacyKeys[index] = GetLegacyDeviceKey(volumes[index].Host);
+        }
+
+        List<DriveRecord> fileRecords = ReadRegistryFiles(mountPaths, mounted, volumes, volumeKeys, out string?[] selfLetters);
         List<DriveRecord> records;
         if (_metadataPartition is null) {
             records = fileRecords;
@@ -165,9 +172,18 @@ public static class YVolumeManager {
             records = ReadRegistry(_metadataPartition, out _, out int activeSlot);
             if (activeSlot < 0) {
                 records = fileRecords;
+            } else {
+                for (int i = 0; i < fileRecords.Count; i++) {
+                    DriveRecord candidate = fileRecords[i];
+                    if (FindRecord(records, candidate.DeviceKey, candidate.StartSector, candidate.SectorCount) < 0
+                        && records.Count < MaximumRegistryRecords) {
+                        records.Add(candidate);
+                    }
+                }
             }
         }
-        string[] driveNames = AssignLetters(volumes, deviceKeys, records);
+
+        string[] driveNames = AssignLetters(volumes, mounted, volumeKeys, legacyKeys, selfLetters, records);
         for (int index = 0; index < volumes.Count; index++) {
             string driveName = driveNames[index];
             if (!mounted[index]) {
@@ -185,7 +201,7 @@ public static class YVolumeManager {
         if (_metadataPartition is not null) {
             SaveRegistry(_metadataPartition, records);
         }
-        SaveRegistryFiles(mountPaths, mounted, volumes, records);
+        SaveRegistryFiles(mountPaths, mounted, volumes, volumeKeys, driveNames, records);
 
         if (!SetCurrentDrive("C")) {
             foreach (KeyValuePair<string, string> drive in _driveLinks) {
@@ -344,6 +360,7 @@ public static class YVolumeManager {
         List<string> allMountPaths = new();
         List<Partition> allPartitions = new();
         List<bool> allMounted = new();
+        List<ulong> allVolumeKeys = new();
         for (int index = 0; index < mounts.Count; index++) {
             VfsMount mount = mounts[index];
             if (mount.Partition is null) {
@@ -353,19 +370,27 @@ public static class YVolumeManager {
             allMountPaths.Add(mount.MountPoint);
             allPartitions.Add(mount.Partition);
             allMounted.Add(true);
+            allVolumeKeys.Add(GetPartitionIdentityKey(mount.Partition));
             if (ReferenceEquals(mount.Partition.Host, device)) {
                 targetMounts.Add(mount);
             }
         }
 
-        List<DriveRecord> records = new();
+        List<ulong> removedKeys = new();
+        for (int index = 0; index < targetMounts.Count; index++) {
+            Partition p = targetMounts[index].Partition!;
+            removedKeys.Add(GetPartitionIdentityKey(p));
+        }
+        removedKeys.Add(GetLegacyDeviceKey(device));
+
+        List<DriveRecord> records;
         if (_metadataPartition is not null) {
             records = ReadRegistry(_metadataPartition, out _, out int activeSlot);
             if (activeSlot < 0) {
-                records = ReadRegistryFiles(allMountPaths, allMounted.ToArray(), allPartitions);
+                records = ReadRegistryFiles(allMountPaths, allMounted.ToArray(), allPartitions, allVolumeKeys.ToArray(), out _);
             }
         } else {
-            records = ReadRegistryFiles(allMountPaths, allMounted.ToArray(), allPartitions);
+            records = ReadRegistryFiles(allMountPaths, allMounted.ToArray(), allPartitions, allVolumeKeys.ToArray(), out _);
         }
 
         string previousDirectory = Directory.GetCurrentDirectory();
@@ -425,9 +450,8 @@ public static class YVolumeManager {
             return false;
         }
 
-        ulong deviceKey = GetDeviceKey(device);
         for (int index = records.Count - 1; index >= 0; index--) {
-            if (records[index].DeviceKey == deviceKey) {
+            if (removedKeys.Contains(records[index].DeviceKey)) {
                 records.RemoveAt(index);
             }
         }
@@ -512,15 +536,103 @@ public static class YVolumeManager {
         return device.BlockSize == 0 || device.BlockCount < MinimumFixedDiskBytes / device.BlockSize;
     }
 
-    private static string[] AssignLetters(List<Partition> volumes, List<ulong> deviceKeys, List<DriveRecord> records) {
+    private static string[] AssignLetters(
+        List<Partition> volumes,
+        bool[] mounted,
+        ulong[] volumeKeys,
+        ulong[] legacyKeys,
+        string?[] selfLetters,
+        List<DriveRecord> records
+    ) {
         string[] assigned = new string[volumes.Count];
+        for (int i = 0; i < assigned.Length; i++) {
+            assigned[i] = string.Empty;
+        }
+
+        // Prune stale unmounted/optical StartSector==0 entries (which previously leaked F..R).
+        for (int index = records.Count - 1; index >= 0; index--) {
+            if (records[index].StartSector == 0) {
+                records.RemoveAt(index);
+            }
+        }
+
+        bool[] matched = new bool[volumes.Count];
         HashSet<string> used = new(StringComparer.OrdinalIgnoreCase);
 
-        for (int recordIndex = 0; recordIndex < records.Count; recordIndex++) {
-            DriveRecord record = records[recordIndex];
+        // Pass 1: Match by embedded SELF|<Letter>|<VolumeKey> or exact hardware-independent VolumeKey.
+        for (int i = 0; i < volumes.Count; i++) {
+            if (!mounted[i]) {
+                continue;
+            }
+
+            string? selfLetter = selfLetters[i];
+            if (!string.IsNullOrEmpty(selfLetter) && !used.Contains(selfLetter)) {
+                assigned[i] = selfLetter;
+                matched[i] = true;
+                used.Add(selfLetter);
+                continue;
+            }
+
+            int exactIdx = FindRecord(records, volumeKeys[i], volumes[i]);
+            if (exactIdx >= 0 && !used.Contains(records[exactIdx].Letter)) {
+                assigned[i] = records[exactIdx].Letter;
+                matched[i] = true;
+                used.Add(records[exactIdx].Letter);
+            }
+        }
+
+        // Pass 2: Migrate legacy port-based or cross-VM cloned records cleanly without keeping stale P:/Q: aliases.
+        for (int i = 0; i < volumes.Count; i++) {
+            if (!mounted[i] || matched[i]) {
+                continue;
+            }
+
+            Partition p = volumes[i];
+            bool duplicateGeometryMounted = CountMountedGeometryMatches(volumes, mounted, p.StartSector, p.BlockCount) > 1;
+            int chosenIndex = -1;
+
+            if (!duplicateGeometryMounted) {
+                for (int r = 0; r < records.Count; r++) {
+                    DriveRecord rec = records[r];
+                    if (rec.StartSector == p.StartSector && rec.SectorCount == p.BlockCount && !used.Contains(rec.Letter)) {
+                        chosenIndex = r;
+                        break;
+                    }
+                }
+            }
+
+            if (chosenIndex < 0) {
+                int legIdx = FindRecord(records, legacyKeys[i], p);
+                if (legIdx >= 0 && !used.Contains(records[legIdx].Letter)) {
+                    chosenIndex = legIdx;
+                }
+            }
+
+            if (chosenIndex >= 0) {
+                string letter = records[chosenIndex].Letter;
+                assigned[i] = letter;
+                matched[i] = true;
+                used.Add(letter);
+
+                if (!duplicateGeometryMounted) {
+                    for (int r = records.Count - 1; r >= 0; r--) {
+                        if (records[r].StartSector == p.StartSector && records[r].SectorCount == p.BlockCount) {
+                            records.RemoveAt(r);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Preserve drive letters reserved by known offline disks that were not superseded.
+        for (int r = 0; r < records.Count; r++) {
+            DriveRecord record = records[r];
             bool isPresent = false;
-            for (int volumeIndex = 0; volumeIndex < volumes.Count; volumeIndex++) {
-                if (Matches(record, deviceKeys[volumeIndex], volumes[volumeIndex])) {
+            for (int i = 0; i < volumes.Count; i++) {
+                if (mounted[i]
+                    && (record.DeviceKey == volumeKeys[i] || record.DeviceKey == legacyKeys[i])
+                    && record.StartSector == volumes[i].StartSector
+                    && record.SectorCount == volumes[i].BlockCount) {
                     isPresent = true;
                     break;
                 }
@@ -530,29 +642,47 @@ public static class YVolumeManager {
             }
         }
 
-        for (int volumeIndex = 0; volumeIndex < volumes.Count; volumeIndex++) {
-            Partition volume = volumes[volumeIndex];
-            ulong deviceKey = deviceKeys[volumeIndex];
-            int recordIndex = FindRecord(records, deviceKey, volume);
-            string driveName = recordIndex >= 0 && !used.Contains(records[recordIndex].Letter)
-                ? records[recordIndex].Letter
-                : NextAvailableDriveName(used);
-
-            if (driveName.Length == 0) {
+        // Pass 3: Assign new letters for brand-new unrecorded mounted volumes, and sync all records to VolumeKey.
+        for (int i = 0; i < volumes.Count; i++) {
+            if (!mounted[i]) {
                 continue;
             }
 
-            assigned[volumeIndex] = driveName;
-            used.Add(driveName);
-            DriveRecord updated = new(deviceKey, volume.StartSector, volume.BlockCount, driveName);
-            if (recordIndex >= 0) {
-                records[recordIndex] = updated;
-            } else if (records.Count < MaximumRegistryRecords) {
+            Partition volume = volumes[i];
+            if (!matched[i]) {
+                string nextLetter = NextAvailableDriveName(used);
+                if (nextLetter.Length == 0) {
+                    continue;
+                }
+                assigned[i] = nextLetter;
+                used.Add(nextLetter);
+            }
+
+            DriveRecord updated = new(volumeKeys[i], volume.StartSector, volume.BlockCount, assigned[i]);
+            for (int r = records.Count - 1; r >= 0; r--) {
+                DriveRecord rec = records[r];
+                bool sameVolumeKey = rec.DeviceKey == volumeKeys[i] && rec.StartSector == volume.StartSector && rec.SectorCount == volume.BlockCount;
+                bool sameLetter = string.Equals(rec.Letter, assigned[i], StringComparison.OrdinalIgnoreCase);
+                if (sameVolumeKey || sameLetter) {
+                    records.RemoveAt(r);
+                }
+            }
+            if (records.Count < MaximumRegistryRecords) {
                 records.Add(updated);
             }
         }
 
         return assigned;
+    }
+
+    private static int CountMountedGeometryMatches(List<Partition> volumes, bool[] mounted, ulong startSector, ulong sectorCount) {
+        int count = 0;
+        for (int i = 0; i < volumes.Count; i++) {
+            if (mounted[i] && volumes[i].StartSector == startSector && volumes[i].BlockCount == sectorCount) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static string NextAvailableDriveName(HashSet<string> used) {
@@ -607,7 +737,47 @@ public static class YVolumeManager {
             && record.SectorCount == sectorCount;
     }
 
-    private static ulong GetDeviceKey(IBlockDevice device) {
+    private static ulong GetPartitionIdentityKey(Partition partition) {
+        IBlockDevice device = partition.Host;
+        byte[] lba0 = Array.Empty<byte>();
+        byte[] lba1 = Array.Empty<byte>();
+        byte[] vbr = Array.Empty<byte>();
+        bool isGpt = false;
+
+        try {
+            if (device.BlockSize == 512 && device.BlockCount >= 2) {
+                lba0 = new byte[512];
+                device.ReadBlock(0, 1, lba0);
+                isGpt = Gpt.IsGpt(device);
+                if (isGpt) {
+                    lba1 = new byte[512];
+                    device.ReadBlock(1, 1, lba1);
+                }
+            }
+        } catch (Exception) {
+            // Fall back to partition VBR and geometry if raw host read fails.
+        }
+
+        try {
+            if (partition.BlockSize == 512 && partition.BlockCount >= 1) {
+                vbr = new byte[512];
+                partition.ReadBlock(0, 1, vbr);
+            }
+        } catch (Exception) {
+            vbr = Array.Empty<byte>();
+        }
+
+        Span<byte> headerSlice = stackalloc byte[VolumeIdentity.MaxMbrHeaderSliceLength];
+        VolumeIdentity.ExtractDiskHeaderSlice(lba0, lba1, isGpt, headerSlice, out int written);
+        return VolumeIdentity.ComputeStableKey(
+            headerSlice.Slice(0, written),
+            partition.StartSector,
+            partition.BlockCount,
+            vbr
+        );
+    }
+
+    private static ulong GetLegacyDeviceKey(IBlockDevice device) {
         const ulong offsetBasis = 14695981039346656037UL;
         const ulong prime = 1099511628211UL;
         ulong hash = offsetBasis;
@@ -702,10 +872,14 @@ public static class YVolumeManager {
             partitions.Add(mount.Partition);
         }
         Array.Resize(ref mounted, mountPaths.Count);
+        ulong[] volumeKeys = new ulong[mountPaths.Count];
+        string[] driveLetters = new string[mountPaths.Count];
         for (int index = 0; index < mounted.Length; index++) {
             mounted[index] = true;
+            volumeKeys[index] = GetPartitionIdentityKey(partitions[index]);
+            driveLetters[index] = GetDriveLetterForMount(mountPaths[index]);
         }
-        SaveRegistryFiles(mountPaths, mounted, partitions, records);
+        SaveRegistryFiles(mountPaths, mounted, partitions, volumeKeys, driveLetters, records);
     }
 
     private static void PersistCurrentDriveAssignments() {
@@ -723,18 +897,22 @@ public static class YVolumeManager {
         }
 
         bool[] mounted = new bool[mountPaths.Count];
+        ulong[] volumeKeys = new ulong[mountPaths.Count];
+        string[] driveLetters = new string[mountPaths.Count];
         for (int index = 0; index < mounted.Length; index++) {
             mounted[index] = true;
+            volumeKeys[index] = GetPartitionIdentityKey(partitions[index]);
+            driveLetters[index] = GetDriveLetterForMount(mountPaths[index]);
         }
-        List<DriveRecord> records = ReadRegistryFiles(mountPaths, mounted, partitions);
+        List<DriveRecord> records = ReadRegistryFiles(mountPaths, mounted, partitions, volumeKeys, out _);
         for (int index = 0; index < partitions.Count; index++) {
             Partition partition = partitions[index];
-            string driveName = GetDriveLetterForMount(mountPaths[index]);
+            string driveName = driveLetters[index];
             if (driveName.Length == 0) {
                 continue;
             }
 
-            DriveRecord assignment = new(GetDeviceKey(partition.Host), partition.StartSector, partition.BlockCount, driveName);
+            DriveRecord assignment = new(volumeKeys[index], partition.StartSector, partition.BlockCount, driveName);
             for (int recordIndex = records.Count - 1; recordIndex >= 0; recordIndex--) {
                 DriveRecord record = records[recordIndex];
                 bool sameVolume = record.DeviceKey == assignment.DeviceKey
@@ -754,7 +932,7 @@ public static class YVolumeManager {
         if (_metadataPartition is not null) {
             SaveRegistry(_metadataPartition, records);
         }
-        SaveRegistryFiles(mountPaths, mounted, partitions, records);
+        SaveRegistryFiles(mountPaths, mounted, partitions, volumeKeys, driveLetters, records);
     }
 
     public static bool IsMetadataPartition(Partition partition) {
@@ -844,21 +1022,33 @@ public static class YVolumeManager {
         WriteRegistry(partition, records, sequence, activeSlot);
     }
 
-    private static List<DriveRecord> ReadRegistryFiles(List<string> mountPaths, bool[] mounted, IReadOnlyList<Partition> partitions) {
+    private static List<DriveRecord> ReadRegistryFiles(
+        List<string> mountPaths,
+        bool[] mounted,
+        IReadOnlyList<Partition> partitions,
+        ulong[] volumeKeys,
+        out string?[] selfLetters
+    ) {
+        selfLetters = new string?[mountPaths.Count];
         List<DriveRecord> records = new();
         for (int mountIndex = 0; mountIndex < mountPaths.Count; mountIndex++) {
             if (!mounted[mountIndex]) {
                 continue;
             }
             Partition partition = partitions[mountIndex];
-            ulong ownDeviceKey = GetDeviceKey(partition.Host);
+            ulong ownVolumeKey = mountIndex < volumeKeys.Length ? volumeKeys[mountIndex] : GetPartitionIdentityKey(partition);
 
             List<DriveRecord> partitionRecords = new();
-            TryReadRegistryFile(mountPaths[mountIndex] + RegistryFileName, partitionRecords);
+            if (TryReadRegistryFile(mountPaths[mountIndex] + RegistryFileName, partitionRecords, out string? selfLetter, out ulong selfKey)
+                && !string.IsNullOrEmpty(selfLetter)
+                && (selfKey == ownVolumeKey || selfKey == 0)) {
+                selfLetters[mountIndex] = selfLetter;
+            }
+
             for (int index = 0; index < partitionRecords.Count; index++) {
                 DriveRecord record = partitionRecords[index];
                 int existingIndex = FindRecord(records, record.DeviceKey, record.StartSector, record.SectorCount);
-                bool isOwnRecord = record.DeviceKey == ownDeviceKey
+                bool isOwnRecord = record.DeviceKey == ownVolumeKey
                     && record.StartSector == partition.StartSector && record.SectorCount == partition.BlockCount;
                 if (existingIndex >= 0 && isOwnRecord) {
                     records[existingIndex] = record;
@@ -870,7 +1060,14 @@ public static class YVolumeManager {
         return records;
     }
 
-    private static bool TryReadRegistryFile(string path, List<DriveRecord> records) {
+    private static bool TryReadRegistryFile(
+        string path,
+        List<DriveRecord> records,
+        out string? selfLetter,
+        out ulong selfKey
+    ) {
+        selfLetter = null;
+        selfKey = 0;
         try {
             string[] lines = File.ReadAllText(path).Split('\n');
             if (lines.Length == 0 || lines[0].TrimEnd('\r') != RegistryMagic) {
@@ -878,7 +1075,14 @@ public static class YVolumeManager {
             }
 
             for (int lineIndex = 1; lineIndex < lines.Length; lineIndex++) {
-                string[] fields = lines[lineIndex].TrimEnd('\r').Split('|');
+                string rawLine = lines[lineIndex].TrimEnd('\r');
+                if (VolumeIdentity.TryParseSelfTag(rawLine, out string parsedLetter, out ulong parsedKey)) {
+                    selfLetter = parsedLetter;
+                    selfKey = parsedKey;
+                    continue;
+                }
+
+                string[] fields = rawLine.Split('|');
                 if (fields.Length != 4
                     || !ulong.TryParse(fields[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong deviceKey)
                     || !ulong.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong startSector)
@@ -922,7 +1126,14 @@ public static class YVolumeManager {
         }
 
         bool[] mounted = mountedPartitions.ToArray();
-        List<DriveRecord> fileRecords = ReadRegistryFiles(mountPaths, mounted, partitions);
+        ulong[] volumeKeys = new ulong[mountPaths.Count];
+        string[] driveLetters = new string[mountPaths.Count];
+        for (int index = 0; index < mountPaths.Count; index++) {
+            volumeKeys[index] = GetPartitionIdentityKey(partitions[index]);
+            driveLetters[index] = GetDriveLetterForMount(mountPaths[index]);
+        }
+
+        List<DriveRecord> fileRecords = ReadRegistryFiles(mountPaths, mounted, partitions, volumeKeys, out _);
         List<DriveRecord> records;
         if (_metadataPartition is null) {
             records = fileRecords;
@@ -932,7 +1143,7 @@ public static class YVolumeManager {
                 records = fileRecords;
             }
         }
-        DriveRecord assignment = new(GetDeviceKey(target.Host), target.StartSector, target.BlockCount, driveName);
+        DriveRecord assignment = new(GetPartitionIdentityKey(target), target.StartSector, target.BlockCount, driveName);
         for (int index = records.Count - 1; index >= 0; index--) {
             DriveRecord record = records[index];
             bool sameVolume = record.DeviceKey == assignment.DeviceKey
@@ -952,7 +1163,7 @@ public static class YVolumeManager {
         if (_metadataPartition is not null) {
             SaveRegistry(_metadataPartition, records);
         }
-        SaveRegistryFiles(mountPaths, mounted, partitions, records);
+        SaveRegistryFiles(mountPaths, mounted, partitions, volumeKeys, driveLetters, records);
     }
 
     private static bool ContainsRecord(List<DriveRecord> records, DriveRecord candidate) {
@@ -966,18 +1177,24 @@ public static class YVolumeManager {
         return false;
     }
 
-    private static void SaveRegistryFiles(List<string> mountPaths, bool[] mounted, IReadOnlyList<Partition> partitions, List<DriveRecord> records) {
-        StringBuilder contents = new();
-        contents.Append(RegistryMagic).Append('\n');
+    private static void SaveRegistryFiles(
+        List<string> mountPaths,
+        bool[] mounted,
+        IReadOnlyList<Partition> partitions,
+        ulong[] volumeKeys,
+        string[] driveLetters,
+        List<DriveRecord> records
+    ) {
+        StringBuilder bodyBuilder = new();
         for (int index = 0; index < records.Count; index++) {
             DriveRecord record = records[index];
-            contents.Append(record.DeviceKey.ToString("X16", CultureInfo.InvariantCulture)).Append('|')
+            bodyBuilder.Append(record.DeviceKey.ToString("X16", CultureInfo.InvariantCulture)).Append('|')
                 .Append(record.StartSector.ToString(CultureInfo.InvariantCulture)).Append('|')
                 .Append(record.SectorCount.ToString(CultureInfo.InvariantCulture)).Append('|')
                 .Append(record.Letter).Append('\n');
         }
+        string recordLines = bodyBuilder.ToString();
 
-        string registry = contents.ToString();
         for (int mountIndex = 0; mountIndex < mountPaths.Count; mountIndex++) {
             string mountPath = mountPaths[mountIndex];
             if (!mounted[mountIndex]
@@ -985,8 +1202,18 @@ public static class YVolumeManager {
                 || IsMountReadOnly(mountPath)) {
                 continue;
             }
+
+            string letter = mountIndex < driveLetters.Length ? driveLetters[mountIndex] : string.Empty;
+            ulong key = mountIndex < volumeKeys.Length ? volumeKeys[mountIndex] : 0;
+            StringBuilder perVolume = new();
+            perVolume.Append(RegistryMagic).Append('\n');
+            if (!string.IsNullOrEmpty(letter) && key != 0) {
+                perVolume.Append(VolumeIdentity.FormatSelfTag(letter, key)).Append('\n');
+            }
+            perVolume.Append(recordLines);
+
             try {
-                File.WriteAllText(mountPath + RegistryFileName, registry);
+                File.WriteAllText(mountPath + RegistryFileName, perVolume.ToString());
             } catch (UnauthorizedAccessException) {
                 _readOnlyMounts.Add(mountPath.TrimEnd('/'));
             } catch (NotSupportedException) {
@@ -1330,11 +1557,23 @@ public sealed class SystemVolumeService : ISystemVolumeService {
 
     public string? SystemDriveRoot {
         get {
-            if (YVolumeManager.TryGetVolumePath("C", out string cMount) && !YVolumeManager.IsMountReadOnly(cMount)) {
+            IReadOnlyDictionary<string, string> drives = YVolumeManager.GetDrives();
+            if (YVolumeManager.TryGetVolumePath("C", out string cMount)
+                && !YVolumeManager.IsMountReadOnly(cMount)
+                && HasSystemInstallationOnMount(cMount)) {
                 return "C:\\";
             }
 
-            IReadOnlyDictionary<string, string> drives = YVolumeManager.GetDrives();
+            foreach (KeyValuePair<string, string> drive in drives) {
+                if (!YVolumeManager.IsMountReadOnly(drive.Value) && HasSystemInstallationOnMount(drive.Value)) {
+                    return $"{drive.Key}:\\";
+                }
+            }
+
+            if (YVolumeManager.TryGetVolumePath("C", out cMount) && !YVolumeManager.IsMountReadOnly(cMount)) {
+                return "C:\\";
+            }
+
             foreach (KeyValuePair<string, string> drive in drives) {
                 if (!YVolumeManager.IsMountReadOnly(drive.Value)) {
                     return $"{drive.Key}:\\";
@@ -1350,6 +1589,20 @@ public sealed class SystemVolumeService : ISystemVolumeService {
             }
 
             return null;
+        }
+    }
+
+    private static bool HasSystemInstallationOnMount(string mountPoint) {
+        string root = mountPoint.TrimEnd('/');
+        try {
+            return File.Exists(root + "/Yindows/Config/system.reg.a")
+                || File.Exists(root + "/Yindows/Config/system.reg.b")
+                || File.Exists(root + "/Yindows/install.meta")
+                || File.Exists(root + "/Windows/Fonts/segoeui.ttf");
+        } catch (IOException) {
+            return false;
+        } catch (UnauthorizedAccessException) {
+            return false;
         }
     }
 
@@ -1659,6 +1912,7 @@ public sealed class YFileSystemService : IFileSystemService {
     }
 
     public void WriteAllText(string path, string content) {
+        EnsureNotVfsProtected(path);
         YFile.WriteAllText(path, content);
     }
 
@@ -1698,15 +1952,34 @@ public sealed class YFileSystemService : IFileSystemService {
     }
 
     public void WriteAllBytes(string path, byte[] bytes) {
+        EnsureNotVfsProtected(path);
         YFile.WriteAllBytes(path, bytes);
     }
 
     public void CopyFile(string sourcePath, string destinationPath, bool overwrite = false) {
+        EnsureNotVfsProtected(destinationPath);
         YFile.Copy(sourcePath, destinationPath, overwrite);
     }
 
+    public void MoveFile(string sourcePath, string destinationPath, bool overwrite = false) {
+        EnsureNotVfsProtected(sourcePath);
+        EnsureNotVfsProtected(destinationPath);
+        YFile.Move(sourcePath, destinationPath, overwrite);
+    }
+
     public void DeleteFile(string path) {
+        EnsureNotVfsProtected(path);
         YFile.Delete(path);
+    }
+
+    private static void EnsureNotVfsProtected(string path) {
+        if (ProtectedSystemPaths.IsVfsProtected(path)) {
+            throw new UnauthorizedAccessException(ProtectedSystemPaths.GetProtectionReason(path));
+        }
+    }
+
+    public void DeleteDirectory(string path, bool recursive = false) {
+        YDirectory.Delete(path, recursive);
     }
 
     public string[] GetFiles(string path, string searchPattern = "*") {

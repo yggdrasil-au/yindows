@@ -34,13 +34,15 @@ Catch blocks throughout the kernel log failures via `IKernelLog.Error` instead o
 
 `src/Kernel/Vfs/YindowsIO.cs` mounts FAT partitions under `/Device/HarddiskVolumeN` and maps Windows-style drive names (`C:`, `D:`, ..., up to two-letter names controlled by `YVolumeManager.MaxDriveNameLength`), Unix paths (`/Projects`), and NT paths.
 
-Persistent drive-letter assignments use:
+Persistent drive-letter assignments use hardware-independent `VolumeIdentity` (`src/Contracts/Kernel/VolumeIdentity.cs`) combining GPT Disk GUID or MBR NT Disk Signature + partition bounds + FAT Volume Serial/Label (never host controller/port names):
 
-1. The v3 raw `YVMETA01` metadata partition (`RegistryVersion = 3`, dual-copy header + records keyed by device/partition geometry).
-2. `/.metaDisk` marker files on FAT volumes larger than `500 MiB`, or smaller FAT volumes on removable disks.
+1. The v3 raw `YVMETA01` metadata partition (`RegistryVersion = 3`, dual-copy header + records, pruning stale unmounted `StartSector == 0` entries and migrating legacy records cleanly across `.img` ↔ `.vhd` clones).
+2. `/.metaDisk` marker files on FAT volumes larger than `500 MiB`, or smaller FAT volumes on removable disks, stamped with a per-volume `SELF|<Letter>|<VolumeKey>` identity line.
 
-`SystemVolumeService` (`ISystemVolumeService`) resolves the writable system volume (`C:` or first writable mounted FAT volume), reports read-only or diskless states to `OS` services without writing to read-only mounts such as `Build\assets.seed.img`, and serves fast cached capacity lookups (`TryGetCachedDriveSpace` / `RequestDriveSpaceScan`):
+`SystemVolumeService` (`ISystemVolumeService`) resolves the writable system volume (`C:` first when it hosts an OS installation, then any writable OS install drive, then first writable mounted FAT volume), reports read-only or diskless states to `OS` services without writing to read-only mounts such as `Build\assets.seed.img`, and serves fast cached capacity lookups (`TryGetCachedDriveSpace` / `RequestDriveSpaceScan`):
 
 - On FAT32 volumes with valid Boot Sector and FSInfo signatures, `TryReadFastFat32Space` uses `Fat32SpaceParser` (`src/Contracts/Kernel/Fat32SpaceParser.cs`) to read total and free capacity in O(1) (2 sectors per volume instead of walking ~204,500 FAT sectors on 100 GiB images).
 - Results are cached in RAM per mounted drive letter and invalidated on mount removal (`RemoveDriveLinksForMount`).
 - Volumes without a valid FSInfo free-cluster count fall back asynchronously via `AlarmManager.Schedule` -> `VfsManager.TryStatFs` without blocking the UI thread.
+
+`ProtectedSystemPaths` (`src/Contracts/Kernel/ProtectedSystemPaths.cs`) marks `.metaDisk`, `.yggdrasil-seed-manifest.txt`, and OS registry store files (`Yindows\Config\{system,accounts}.reg.{a,b}`) as protected SYSTEM files across `YFileSystemService`, File Explorer, PowerShell cmdlets, and PreOS shell commands so users cannot delete, rename, or overwrite them (`YVolumeManager` and `RegistryStore` retain internal kernel/OS write access).

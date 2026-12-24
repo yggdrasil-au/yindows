@@ -23,15 +23,16 @@ Run the staging script from the repository root on Windows:
 | `Cursors\aero_arrow.cur` | Rendered `32x32` RGBA PNG | `Windows\Cursors\aero_arrow.png` |
 | `System32\@WLOGO_96x96.png` | Scaled `32x32` RGBA PNG | `Windows\System32\start_logo.png` |
 
-`Fat32ImageBuilder` writes a `64 MiB` (`131,072` 512-byte sectors) single-partition MBR (`0x0C` FAT32 LBA starting at LBA `2048`) image to `Build\assets.seed.img` along with `\.yggdrasil-seed-manifest.txt` listing every staged relative path. Because the image is under `1 GiB`, `YVolumeManager` treats it as removable and never attempts to create a `YVMETA01` metadata partition on it.
+`Fat32ImageBuilder` writes a `64 MiB` (`131,072` 512-byte sectors) single-partition MBR (`0x0C` FAT32 LBA starting at LBA `2048`) image to `Build\assets.seed.img` along with `\.yggdrasil-seed-manifest.txt` listing every staged relative path. Because the image is under `1 GiB`, `YVolumeManager` treats it as removable and never attempts to create a `YVMETA01` metadata partition on it. `AssetSeeder` also mirrors those files to `Build\LiveAssets\`, which `yggdrasilKernel.csproj` embeds into the Live ISO ELF as `Yggdrasil.LiveAssets.*` resources (`EmbeddedLiveAssetProvider`).
 
-## First-Boot Guest Seeding
+## First-Boot & Live Backup Seeding
 
-`run.ps1` attaches `Build\assets.seed.img` on `ahci0.2` with `readonly=on` when present. During startup:
+`run.ps1` attaches `Build\assets.seed.img` on `ahci0.2` with `readonly=on` when present, and the Live ISO carries embedded backups (`ILiveAssetProvider`). During startup:
 
-1. `YVolumeManager` mounts volumes (skipping metadata writes on read-only mounts).
-2. `AssetSeederService` scans mounted volumes for `\.yggdrasil-seed-manifest.txt`.
-3. For each listed file missing from `C:\Windows\...`, `AssetSeederService` copies it to `C:` and records copied/skipped counts in `IKernelLog`.
+1. `YVolumeManager` mounts volumes using hardware-independent `VolumeIdentity` keys (skipping metadata writes on read-only mounts).
+2. `AssetSeederService` scans mounted volumes for `\.yggdrasil-seed-manifest.txt` — and when no seed disk is attached (e.g., VirtualBox booting with only `Fat.C.vhd` + Live ISO), falls back automatically to `EmbeddedLiveAssetProvider` (`live://`).
+3. For each listed file missing from the system volume (`C:\Windows\...`), `AssetSeederService` writes it and records copied/skipped counts in `IKernelLog`.
+4. `AssetService` also falls back dynamically to `ILiveAssetProvider` (`live://`) if disk assets are missing or no writable volume is mounted (volatile Live mode).
 
 If `Fat.C.img` is wiped via `DiskManager`, the next boot with `Build\assets.seed.img` attached automatically restores `C:\Windows\...`.
 

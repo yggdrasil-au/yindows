@@ -1,6 +1,6 @@
 # System Overview
 
-* **Status:** Current / Phase 2 Wave 2
+* **Status:** Current / Phase 2 Wave 3
 * **Scope:** High-level architecture, runtime model, and subsystem map for YggdrasilOS
 * **Primary Source Paths:** `src/Contracts/`, `src/Kernel/`, `src/PreOs/`, `src/OS/`, `src/UI/`, `src/Apps/`, `src/Boot/`, `src/Kernel.cs`
 
@@ -21,8 +21,8 @@ YggdrasilOS is a .NET 10 Cosmos Gen 3 operating system kernel compiled to a Nati
 | Layer 0 | `src/Contracts/` | Zero-dependency interfaces, DTOs, enums, `EdidParser`, and `Fat32SpaceParser` for `Boot`, `Kernel`, `OS`, and `UI`. |
 | Layer 1 | `src/Kernel/` | Hardware clock, `Power.Shutdown()` control, `DisplayModeController` (EDID/VMSVGA telemetry), `KernelLogger`, `DiskFormatter`, `YVolumeManager`/`YindowsIO`, and `NetworkClock`. |
 | Layer 2A | `src/PreOs/` | 10-second `BootMenuController`, `PreOsShell` command interpreter, `PreOsConsoleLogSink`, `DiskManagerCli`, and `DiskSpaceQuery`. |
-| Layer 2B | `src/OS/` | Canonical paths (`OsPaths`), crash-safe A/B `OsRegistryService`, `AccountService` (`SYSTEM` default + `UAC-Only` admins, managed PBKDF2-HMAC-SHA256), `SessionManager`, `TimeService`, `AssetSeederService`, `AssetService`, and execution-layer placeholders. |
-| Layer 3 | `src/UI/`, `src/Apps/` | `SharedCompositor` (`SetClipRect` & `UiScaling`), `InputRouter`, `LayoutPrimitives`, `FallbackAssets`, `UI.WindowManager`, isolated `LockScreenView`/`LoginScreenView`/`DesktopView`, `UiSessionHost`, and Contracts-only GUI apps (`Settings`, `FileExplorer`). |
+| Layer 2B | `src/OS/` | Canonical paths (`OsPaths`), crash-safe A/B `OsRegistryService`, `AccountService` (`SYSTEM` default + `UAC-Only` admins, managed PBKDF2-HMAC-SHA256), `SessionManager`, `TimeService`, `AssetSeederService`, `AssetService`, `PowerShellEngine`, and execution-layer placeholders. |
+| Layer 3 | `src/UI/`, `src/Apps/` | `SharedCompositor` (`SetClipRect` & `UiScaling`), `InputRouter`, `LayoutPrimitives`, `FallbackAssets`, `UI.WindowManager`, isolated `LockScreenView`/`LoginScreenView`/`DesktopView`, `UiSessionHost`, and Contracts-only GUI apps (`Settings`, `FileExplorer`, `SystemMonitor`, `PowerShell`). |
 | Layer 4 | `src/Boot/` | Compile-time typed `KernelServices` container and `BootCoordinator` main loop invoked by `src/Kernel.cs`. |
 
 ## Current Ring-0 Boundaries

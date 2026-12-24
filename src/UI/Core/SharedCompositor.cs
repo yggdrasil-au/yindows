@@ -63,6 +63,11 @@ public sealed class SharedCompositor : ICompositor {
     private int _lastCursorX;
     private int _lastCursorY;
     private UiRect? _clipRect;
+    private int? _customScalePercent;
+    private int? _physicalWidthCm;
+    private int? _physicalHeightCm;
+    private float _ttfSizeMultiplier = 1.0f;
+    private int[] _textClipScratch = Array.Empty<int>();
 
     /* :: :: Fields :: END :: */
     // //
@@ -81,11 +86,36 @@ public sealed class SharedCompositor : ICompositor {
     public int Height { get; private set; } = DefaultHeight;
     public bool IsDirty => _hasDirtyRect;
     public bool HasTrueTypeFont => _ttfFont is not null;
-    public int ScalePercent => UiScaling.ComputeScalePercent(Width, Height);
+    public int? CustomScalePercent => _customScalePercent;
+    public int ScalePercent => UiScaling.ResolveScalePercent(Width, Height, _customScalePercent, _physicalWidthCm, _physicalHeightCm);
 
     public UiRect DirtyBounds => _hasDirtyRect
         ? new UiRect(_dirtyX0, _dirtyY0, _dirtyX1 - _dirtyX0, _dirtyY1 - _dirtyY0)
         : new UiRect(0, 0, 0, 0);
+
+    public void SetScaleOverride(int? scalePercent) {
+        int? normalized = scalePercent is > 0
+            ? Math.Clamp(scalePercent.Value, UiScaling.MinScalePercent, UiScaling.MaxScalePercent)
+            : null;
+        if (_customScalePercent == normalized) {
+            return;
+        }
+        _customScalePercent = normalized;
+        RebuildScaledCursor();
+        InvalidateAll();
+    }
+
+    public void SetDisplayPhysicalSize(int? widthCm, int? heightCm) {
+        int? w = widthCm is > 0 ? widthCm : null;
+        int? h = heightCm is > 0 ? heightCm : null;
+        if (_physicalWidthCm == w && _physicalHeightCm == h) {
+            return;
+        }
+        _physicalWidthCm = w;
+        _physicalHeightCm = h;
+        RebuildScaledCursor();
+        InvalidateAll();
+    }
 
     public int Scale(int logicalPx) => UiScaling.Scale(logicalPx, ScalePercent);
 
@@ -163,23 +193,30 @@ public sealed class SharedCompositor : ICompositor {
         _loadedFontBytes = ttfBytes;
         if (ttfBytes is null || ttfBytes.Length == 0) {
             _ttfFont = null;
+            _ttfSizeMultiplier = 1.0f;
             return;
         }
 
         try {
             _ttfFont = new TrueTypeFont(ttfBytes, 16);
-            _log?.Info("Compositor", $"Loaded TrueTypeFont ({ttfBytes.Length} bytes).");
+            int refAdvH = _ttfFont.GetAdvance('H', 100);
+            _ttfSizeMultiplier = refAdvH > 20 ? Math.Clamp(70f / refAdvH, 1.08f, 1.30f) : 1.25f;
+            _log?.Info("Compositor", $"Loaded TrueTypeFont ({ttfBytes.Length} bytes, scale={_ttfSizeMultiplier:0.00}x).");
         } catch (ArgumentException ex) {
             _ttfFont = null;
+            _ttfSizeMultiplier = 1.0f;
             _log?.Warning("Compositor", $"Failed to load TrueTypeFont, using PCScreenFont fallback: {ex.Message}");
         } catch (InvalidOperationException ex) {
             _ttfFont = null;
+            _ttfSizeMultiplier = 1.0f;
             _log?.Warning("Compositor", $"Failed to load TrueTypeFont, using PCScreenFont fallback: {ex.Message}");
         } catch (FormatException ex) {
             _ttfFont = null;
+            _ttfSizeMultiplier = 1.0f;
             _log?.Warning("Compositor", $"Invalid TrueTypeFont data, using PCScreenFont fallback: {ex.Message}");
         } catch (IOException ex) {
             _ttfFont = null;
+            _ttfSizeMultiplier = 1.0f;
             _log?.Warning("Compositor", $"I/O error loading TrueTypeFont, using PCScreenFont fallback: {ex.Message}");
         }
     }
@@ -229,7 +266,7 @@ public sealed class SharedCompositor : ICompositor {
         if (width == Width && height == Height) {
             Array.Copy(argbPixels, _wallpaperBuffer, pixelCount);
         } else {
-            ScaleToBuffer(argbPixels, width, height, _wallpaperBuffer, Width, Height);
+            ScaleWallpaperCoverBilinear(argbPixels, width, height, _wallpaperBuffer, Width, Height);
         }
 
         if ((tintOverlayArgb >> 24) != 0) {
@@ -584,13 +621,28 @@ public sealed class SharedCompositor : ICompositor {
         }
 
         for (int dy = dstY0; dy < dstY1; dy++) {
-            int sy = (int)((long)(dy - y) * srcHeight / dstHeight);
-            int srcRow = sy * srcWidth;
+            int sy256 = (int)(((long)(dy - y) * srcHeight * 256) / dstHeight);
+            int sy0 = Math.Clamp(sy256 >> 8, 0, srcHeight - 1);
+            int sy1 = Math.Min(sy0 + 1, srcHeight - 1);
+            int fy = sy256 & 0xFF;
+            int srcRow0 = sy0 * srcWidth;
+            int srcRow1 = sy1 * srcWidth;
             int dstRow = dy * Width;
 
             for (int dx = dstX0; dx < dstX1; dx++) {
-                int sx = (int)((long)(dx - x) * srcWidth / dstWidth);
-                int pixel = argbPixels[srcRow + sx];
+                int sx256 = (int)(((long)(dx - x) * srcWidth * 256) / dstWidth);
+                int sx0 = Math.Clamp(sx256 >> 8, 0, srcWidth - 1);
+                int sx1 = Math.Min(sx0 + 1, srcWidth - 1);
+                int fx = sx256 & 0xFF;
+
+                int pixel = SampleBilinearPremultiplied(
+                    argbPixels[srcRow0 + sx0],
+                    argbPixels[srcRow0 + sx1],
+                    argbPixels[srcRow1 + sx0],
+                    argbPixels[srcRow1 + sx1],
+                    fx,
+                    fy
+                );
                 int alpha = pixel >>> 24;
                 if (alpha == 0) {
                     continue;
@@ -629,41 +681,52 @@ public sealed class SharedCompositor : ICompositor {
         }
 
         UiRect clip = _clipRect.Value;
-        if (clip.Width <= 0 || clip.Height <= 0 || x >= clip.Right || y >= clip.Bottom) {
+        int resolvedSize = _ttfFont is not null ? ResolveTtfSize(fontSize) : Math.Max(8, fontSize);
+        int padLeft = Math.Max(4, resolvedSize / 4);
+        int padTop = Math.Max(4, resolvedSize / 4);
+        int padRight = Math.Max(8, resolvedSize / 2);
+        int padBottom = Math.Max(8, resolvedSize / 2);
+
+        if (clip.Width <= 0 || clip.Height <= 0 || x - padLeft >= clip.Right || y - padTop >= clip.Bottom) {
             return;
         }
 
         int textW = MeasureTextWidth(text, fontSize);
         int textH = MeasureTextHeight(fontSize);
-        if (x + textW <= clip.X || y + textH <= clip.Y) {
+        if (x + textW + padRight <= clip.X || y + textH + padBottom <= clip.Y) {
             return;
         }
 
         string renderText = text;
-        if (x >= clip.X && x + textW > clip.Right) {
-            renderText = TrimTextToWidth(text, fontSize, clip.Right - x);
+        int trimAllowance = Math.Max(32, resolvedSize * 2);
+        if (x >= clip.X && x + textW > clip.Right + trimAllowance) {
+            renderText = TrimTextToWidth(text, fontSize, (clip.Right - x) + trimAllowance);
             if (renderText.Length == 0) {
                 return;
             }
             textW = MeasureTextWidth(renderText, fontSize);
         }
 
-        if (x >= clip.X && y >= clip.Y && x + textW <= clip.Right && y + textH <= clip.Bottom) {
+        if (x - padLeft >= clip.X && y - padTop >= clip.Y && x + textW + padRight <= clip.Right && y + textH + padBottom <= clip.Bottom) {
             DrawTextRaw(renderText, x, y, fontSize, color);
             return;
         }
 
-        int boxX0 = Math.Max(0, x);
-        int boxY0 = Math.Max(0, y);
-        int boxX1 = Math.Min(Width, x + textW + 4);
-        int boxY1 = Math.Min(Height, y + textH + 4);
+        int boxX0 = Math.Max(0, x - padLeft);
+        int boxY0 = Math.Max(0, y - padTop);
+        int boxX1 = Math.Min(Width, x + textW + padRight);
+        int boxY1 = Math.Min(Height, y + textH + padBottom);
         if (boxX1 <= boxX0 || boxY1 <= boxY0) {
             return;
         }
 
         int boxW = boxX1 - boxX0;
         int boxH = boxY1 - boxY0;
-        int[] saved = new int[boxW * boxH];
+        int needed = boxW * boxH;
+        if (_textClipScratch.Length < needed) {
+            _textClipScratch = new int[needed];
+        }
+        int[] saved = _textClipScratch;
         for (int row = 0; row < boxH; row++) {
             Array.Copy(_backBuffer, (boxY0 + row) * Width + boxX0, saved, row * boxW, boxW);
         }
@@ -685,14 +748,18 @@ public sealed class SharedCompositor : ICompositor {
         }
     }
 
+    private int ResolveTtfSize(int fontSize) {
+        int clamped = Math.Max(8, fontSize);
+        return Math.Max(8, (int)MathF.Round(clamped * _ttfSizeMultiplier));
+    }
+
     private void DrawTextRaw(string text, int x, int y, int fontSize, Color color) {
         if (_offscreenCanvas is null) {
             return;
         }
 
         if (_ttfFont is not null) {
-            int safeSize = Math.Max(8, fontSize);
-            _offscreenCanvas.DrawString(text, _ttfFont, safeSize, color, x, y);
+            _offscreenCanvas.DrawString(text, _ttfFont, ResolveTtfSize(fontSize), color, x, y);
         } else {
             string safeText = NormalizePsfText(text);
             _offscreenCanvas.DrawString(safeText, PCScreenFont.DefaultFont, color, x, y);
@@ -717,7 +784,7 @@ public sealed class SharedCompositor : ICompositor {
         }
 
         if (_ttfFont is not null) {
-            return _ttfFont.MeasureString(text, Math.Max(8, fontSize));
+            return _ttfFont.MeasureString(text, ResolveTtfSize(fontSize));
         }
 
         return PCScreenFont.DefaultFont.MeasureString(NormalizePsfText(text));
@@ -725,7 +792,7 @@ public sealed class SharedCompositor : ICompositor {
 
     public int MeasureTextHeight(int fontSize) {
         if (_ttfFont is not null) {
-            return _ttfFont.GetLineHeight(Math.Max(8, fontSize));
+            return _ttfFont.GetLineHeight(ResolveTtfSize(fontSize));
         }
 
         return PCScreenFont.DefaultFont.Height;
@@ -878,7 +945,7 @@ public sealed class SharedCompositor : ICompositor {
     }
 
     private void RebuildScaledCursor() {
-        int scale = UiScaling.ComputeScalePercent(Width, Height);
+        int scale = ScalePercent;
         int targetSize = Math.Clamp(UiScaling.Scale(BaseCursorSize, scale), 16, MaxCursorSize);
 
         if (_rawCursorWidth == targetSize && _rawCursorHeight == targetSize) {
@@ -889,7 +956,7 @@ public sealed class SharedCompositor : ICompositor {
         }
 
         int[] scaled = new int[targetSize * targetSize];
-        ScaleToBuffer(_rawCursorPixels, _rawCursorWidth, _rawCursorHeight, scaled, targetSize, targetSize);
+        ScaleArgbPremultipliedBilinear(_rawCursorPixels, _rawCursorWidth, _rawCursorHeight, scaled, targetSize, targetSize);
         _cursorPixels = scaled;
         _cursorWidth = targetSize;
         _cursorHeight = targetSize;
@@ -942,7 +1009,7 @@ public sealed class SharedCompositor : ICompositor {
         }
     }
 
-    private static void ScaleToBuffer(
+    private static void ScaleWallpaperCoverBilinear(
         int[] src,
         int srcWidth,
         int srcHeight,
@@ -950,16 +1017,136 @@ public sealed class SharedCompositor : ICompositor {
         int dstWidth,
         int dstHeight
     ) {
+        // Compute centered aspect-preserving cover crop so wallpapers never stretch awkwardly.
+        long srcLeft = 0;
+        long srcTop = 0;
+        long cropW = srcWidth;
+        long cropH = srcHeight;
+        long lhs = (long)srcWidth * dstHeight;
+        long rhs = (long)dstWidth * srcHeight;
+        if (lhs > rhs) {
+            cropW = Math.Max(1, rhs / dstHeight);
+            srcLeft = (srcWidth - cropW) / 2;
+        } else if (lhs < rhs) {
+            cropH = Math.Max(1, lhs / dstWidth);
+            srcTop = (srcHeight - cropH) / 2;
+        }
+
+        int maxSrcX = srcWidth - 1;
+        int maxSrcY = srcHeight - 1;
+
         for (int dy = 0; dy < dstHeight; dy++) {
-            int sy = (int)((long)dy * srcHeight / dstHeight);
-            int srcRow = sy * srcWidth;
+            long sy256 = (srcTop << 8) + ((long)dy * cropH * 256) / dstHeight;
+            int sy0 = Math.Clamp((int)(sy256 >> 8), 0, maxSrcY);
+            int sy1 = Math.Min(sy0 + 1, maxSrcY);
+            int fy = (int)(sy256 & 0xFF);
+            int fyInv = 256 - fy;
+            int srcRow0 = sy0 * srcWidth;
+            int srcRow1 = sy1 * srcWidth;
             int dstRow = dy * dstWidth;
 
             for (int dx = 0; dx < dstWidth; dx++) {
-                int sx = (int)((long)dx * srcWidth / dstWidth);
-                dst[dstRow + dx] = src[srcRow + sx];
+                long sx256 = (srcLeft << 8) + ((long)dx * cropW * 256) / dstWidth;
+                int sx0 = Math.Clamp((int)(sx256 >> 8), 0, maxSrcX);
+                int sx1 = Math.Min(sx0 + 1, maxSrcX);
+                int fx = (int)(sx256 & 0xFF);
+                int fxInv = 256 - fx;
+
+                int p00 = src[srcRow0 + sx0];
+                int p10 = src[srcRow0 + sx1];
+                int p01 = src[srcRow1 + sx0];
+                int p11 = src[srcRow1 + sx1];
+
+                int w00 = fxInv * fyInv;
+                int w10 = fx * fyInv;
+                int w01 = fxInv * fy;
+                int w11 = fx * fy;
+
+                int r = (((p00 >> 16) & 0xFF) * w00 + ((p10 >> 16) & 0xFF) * w10 + ((p01 >> 16) & 0xFF) * w01 + ((p11 >> 16) & 0xFF) * w11 + 32768) >> 16;
+                int g = (((p00 >> 8) & 0xFF) * w00 + ((p10 >> 8) & 0xFF) * w10 + ((p01 >> 8) & 0xFF) * w01 + ((p11 >> 8) & 0xFF) * w11 + 32768) >> 16;
+                int b = ((p00 & 0xFF) * w00 + (p10 & 0xFF) * w10 + (p01 & 0xFF) * w01 + (p11 & 0xFF) * w11 + 32768) >> 16;
+
+                dst[dstRow + dx] = unchecked((int)0xFF000000u) | (r << 16) | (g << 8) | b;
             }
         }
+    }
+
+    private static void ScaleArgbPremultipliedBilinear(
+        int[] src,
+        int srcWidth,
+        int srcHeight,
+        int[] dst,
+        int dstWidth,
+        int dstHeight
+    ) {
+        int maxSrcX = srcWidth - 1;
+        int maxSrcY = srcHeight - 1;
+
+        for (int dy = 0; dy < dstHeight; dy++) {
+            int sy256 = (int)(((long)dy * srcHeight * 256) / dstHeight);
+            int sy0 = Math.Clamp(sy256 >> 8, 0, maxSrcY);
+            int sy1 = Math.Min(sy0 + 1, maxSrcY);
+            int fy = sy256 & 0xFF;
+            int srcRow0 = sy0 * srcWidth;
+            int srcRow1 = sy1 * srcWidth;
+            int dstRow = dy * dstWidth;
+
+            for (int dx = 0; dx < dstWidth; dx++) {
+                int sx256 = (int)(((long)dx * srcWidth * 256) / dstWidth);
+                int sx0 = Math.Clamp(sx256 >> 8, 0, maxSrcX);
+                int sx1 = Math.Min(sx0 + 1, maxSrcX);
+                int fx = sx256 & 0xFF;
+
+                dst[dstRow + dx] = SampleBilinearPremultiplied(
+                    src[srcRow0 + sx0],
+                    src[srcRow0 + sx1],
+                    src[srcRow1 + sx0],
+                    src[srcRow1 + sx1],
+                    fx,
+                    fy
+                );
+            }
+        }
+    }
+
+    private static int SampleBilinearPremultiplied(int p00, int p10, int p01, int p11, int fx, int fy) {
+        int fxInv = 256 - fx;
+        int fyInv = 256 - fy;
+        int w00 = fxInv * fyInv;
+        int w10 = fx * fyInv;
+        int w01 = fxInv * fy;
+        int w11 = fx * fy;
+
+        int a00 = p00 >>> 24;
+        int a10 = p10 >>> 24;
+        int a01 = p01 >>> 24;
+        int a11 = p11 >>> 24;
+
+        int aSum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        int outA = (aSum + 32768) >> 16;
+        if (outA <= 0) {
+            return 0;
+        }
+
+        int rPre = ((p00 >> 16) & 0xFF) * a00 * w00
+            + ((p10 >> 16) & 0xFF) * a10 * w10
+            + ((p01 >> 16) & 0xFF) * a01 * w01
+            + ((p11 >> 16) & 0xFF) * a11 * w11;
+        int gPre = ((p00 >> 8) & 0xFF) * a00 * w00
+            + ((p10 >> 8) & 0xFF) * a10 * w10
+            + ((p01 >> 8) & 0xFF) * a01 * w01
+            + ((p11 >> 8) & 0xFF) * a11 * w11;
+        int bPre = (p00 & 0xFF) * a00 * w00
+            + (p10 & 0xFF) * a10 * w10
+            + (p01 & 0xFF) * a01 * w01
+            + (p11 & 0xFF) * a11 * w11;
+
+        int half = aSum / 2;
+        int outR = Math.Clamp((rPre + half) / aSum, 0, 255);
+        int outG = Math.Clamp((gPre + half) / aSum, 0, 255);
+        int outB = Math.Clamp((bPre + half) / aSum, 0, 255);
+
+        return (outA << 24) | (outR << 16) | (outG << 8) | outB;
     }
 
     private static bool TryReadPngDimensions(byte[] bytes, out int width, out int height) {

@@ -9,6 +9,7 @@
 - [Kernel, VFS, and Storage](./current/kernel-and-storage.md)
 - [Pre-OS Boot Menu and Shell](./current/preos.md)
 - [OS Services (Registry, Accounts, Time, Execution)](./current/os-services.md)
+- [Yggdrasil PowerShell 7 Engine](./current/powershell.md)
 - [Graphical Shell and Compositor](./current/ui-shell.md)
 
 # Part II — Active Implementation
@@ -33,6 +34,7 @@
 # Part IV — Concepts, Ideas & Potential Goals
 
 - [Long-Term Roadmap and Goals](./concepts/roadmap-and-goals.md)
+- [Live Boot & OS Installer Plan](./concepts/live-boot-and-installer.md)
 - [Native Installer and Package Ownership](./concepts/native-installer-and-ownership.md)
 - [Foreign-OS Compatibility Sandboxes](./concepts/foreign-os-compatibility-sandboxes.md)
 - [Privilege Isolation and Syscall Boundaries](./concepts/privilege-isolation-and-syscalls.md)

@@ -22,7 +22,7 @@ In Phase 1 (`ADR-0001`), YggdrasilOS established an acyclic 5-layer kernel archi
 3. **Host Apps Through `ICompositor` Clipping & Scaling**:
    - `ICompositor` provides `SetClipRect(UiRect?)`, `Scale(int logicalPx)`, and `ScaleFont(int logicalPx)` so isolated apps render crisp, scaled, bounds-clipped UI without accessing compositor internals or `LayoutPrimitives`, while `IAppDescriptor` declares `DefaultWidth`/`DefaultHeight` and `MinWidth`/`MinHeight` limits enforced by `WindowManagerService`.
 4. **Compile-Time Registration in `KernelServices`**:
-   - Built-in `IAppDescriptor` instances (`SettingsAppDescriptor`, `FileExplorerAppDescriptor`) are registered explicitly in `src/Boot/KernelServices.cs` with zero reflection.
+   - Built-in `IAppDescriptor` instances (`SettingsAppDescriptor`, `FileExplorerAppDescriptor`, `SystemMonitorAppDescriptor`, `TerminalAppDescriptor`) are registered explicitly in `src/Boot/KernelServices.cs` with zero reflection.
 
 ## Alternatives Considered
 

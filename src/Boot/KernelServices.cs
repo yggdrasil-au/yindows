@@ -1,7 +1,10 @@
 #nullable enable
 using System;
 using yggdrasilKernel.Apps.FileExplorer;
+using yggdrasilKernel.Apps.Installer;
 using yggdrasilKernel.Apps.Settings;
+using yggdrasilKernel.Apps.SystemMonitor;
+using yggdrasilKernel.Apps.Terminal;
 using yggdrasilKernel.Contracts.Boot;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
@@ -9,10 +12,13 @@ using yggdrasilKernel.Contracts.UI;
 using yggdrasilKernel.Kernel.Diagnostics;
 using yggdrasilKernel.Kernel.Display;
 using yggdrasilKernel.Kernel.HAL;
+using yggdrasilKernel.Kernel.Storage;
 using yggdrasilKernel.Kernel.Vfs;
 using yggdrasilKernel.OS.Accounts;
 using yggdrasilKernel.OS.Assets;
 using yggdrasilKernel.OS.Execution;
+using yggdrasilKernel.OS.Installer;
+using yggdrasilKernel.OS.PowerShell;
 using yggdrasilKernel.OS.Registry;
 using yggdrasilKernel.OS.Session;
 using yggdrasilKernel.OS.Time;
@@ -40,6 +46,7 @@ public sealed class KernelServices {
         ITimeService time,
         IAssetSeederService assetSeeder,
         IAssetService assets,
+        IBootEnvironmentService bootEnvironment,
         IExecutableFormatDetector executableDetector,
         IExecutableDispatcher executableDispatcher,
         ICompositor compositor,
@@ -47,7 +54,8 @@ public sealed class KernelServices {
         IPreOsHost preOsHost,
         IUiSessionHost uiSessionHost,
         BootMenuController bootMenu,
-        PreOsConsoleLogSink preOsLogSink
+        PreOsConsoleLogSink preOsLogSink,
+        IPowerShellEngine powerShell
     ) {
         Clock = clock ?? throw new ArgumentNullException(nameof(clock));
         Log = log ?? throw new ArgumentNullException(nameof(log));
@@ -61,6 +69,7 @@ public sealed class KernelServices {
         Time = time ?? throw new ArgumentNullException(nameof(time));
         AssetSeeder = assetSeeder ?? throw new ArgumentNullException(nameof(assetSeeder));
         Assets = assets ?? throw new ArgumentNullException(nameof(assets));
+        BootEnvironment = bootEnvironment ?? throw new ArgumentNullException(nameof(bootEnvironment));
         ExecutableDetector = executableDetector ?? throw new ArgumentNullException(nameof(executableDetector));
         ExecutableDispatcher = executableDispatcher ?? throw new ArgumentNullException(nameof(executableDispatcher));
         Compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
@@ -69,6 +78,7 @@ public sealed class KernelServices {
         UiSessionHost = uiSessionHost ?? throw new ArgumentNullException(nameof(uiSessionHost));
         BootMenu = bootMenu ?? throw new ArgumentNullException(nameof(bootMenu));
         PreOsLogSink = preOsLogSink ?? throw new ArgumentNullException(nameof(preOsLogSink));
+        PowerShell = powerShell ?? throw new ArgumentNullException(nameof(powerShell));
     }
 
     /* :: :: Constructors :: END :: */
@@ -87,6 +97,7 @@ public sealed class KernelServices {
     public ITimeService Time { get; }
     public IAssetSeederService AssetSeeder { get; }
     public IAssetService Assets { get; }
+    public IBootEnvironmentService BootEnvironment { get; }
     public IExecutableFormatDetector ExecutableDetector { get; }
     public IExecutableDispatcher ExecutableDispatcher { get; }
     public ICompositor Compositor { get; }
@@ -95,6 +106,7 @@ public sealed class KernelServices {
     public IUiSessionHost UiSessionHost { get; }
     public BootMenuController BootMenu { get; }
     public PreOsConsoleLogSink PreOsLogSink { get; }
+    public IPowerShellEngine PowerShell { get; }
 
     /* :: :: Properties :: END :: */
     // //
@@ -135,16 +147,40 @@ public sealed class KernelServices {
             systemVolumeService,
             logger
         );
+        ILiveAssetProvider liveAssetProvider = new EmbeddedLiveAssetProvider();
+        IBootEnvironmentService bootEnvironmentService = new BootEnvironmentService(
+            () => BootCommandLine.ReadKernelCommandLine(),
+            systemVolumeService,
+            fileSystemService,
+            liveAssetProvider,
+            logger
+        );
+        IDiskManagementService diskManagementService = new KernelDiskManagementService(
+            fileSystemService,
+            systemVolumeService,
+            logger
+        );
+        IOsInstallerService installerService = new OsInstallerService(
+            systemVolumeService,
+            fileSystemService,
+            liveAssetProvider,
+            clock,
+            bootEnvironmentService,
+            diskManagementService,
+            logger
+        );
         IAssetSeederService assetSeederService = new AssetSeederService(
             systemVolumeService,
             fileSystemService,
-            logger
+            logger,
+            liveAssetProvider
         );
         IAssetService assetService = new AssetService(
             registryService,
             systemVolumeService,
             fileSystemService,
-            logger
+            logger,
+            liveAssetProvider
         );
 
         IExecutableFormatDetector executableDetector = new BinaryHeaderDetector(
@@ -168,6 +204,19 @@ public sealed class KernelServices {
         );
         IInputService inputService = new InputRouter();
         IWindowManager windowManager = new WindowManagerService(compositor, logger);
+        IPowerShellEngine powerShellEngine = new PowerShellEngine(
+            systemVolumeService,
+            fileSystemService,
+            registryService,
+            accountService,
+            sessionManager,
+            timeService,
+            displayModeController,
+            executableDispatcher,
+            windowManager,
+            logger,
+            bootEnvironmentService
+        );
         IAppRegistry appRegistry = new AppRegistry();
         appRegistry.Register(
             new SettingsAppDescriptor(
@@ -188,6 +237,33 @@ public sealed class KernelServices {
                 logger
             )
         );
+        appRegistry.Register(
+            new SystemMonitorAppDescriptor(
+                clock,
+                logger,
+                systemVolumeService,
+                displayModeController,
+                sessionManager,
+                registryService,
+                windowManager,
+                bootEnvironmentService
+            )
+        );
+        appRegistry.Register(
+            new TerminalAppDescriptor(
+                powerShellEngine,
+                logger
+            )
+        );
+        appRegistry.Register(
+            new InstallerAppDescriptor(
+                installerService,
+                bootEnvironmentService,
+                timeService,
+                powerService,
+                logger
+            )
+        );
 
         BootMenuController bootMenu = new(clock, registryService, logger);
         IPreOsHost preOsHost = new PreOsShell(
@@ -198,7 +274,10 @@ public sealed class KernelServices {
             executableDispatcher,
             fileSystemService,
             preOsLogSink,
-            displayModeController
+            displayModeController,
+            powerShellEngine,
+            bootEnvironmentService,
+            installerService
         );
         IUiSessionHost uiSessionHost = new UiSessionHost(
             compositor,
@@ -210,7 +289,10 @@ public sealed class KernelServices {
             logger,
             windowManager,
             appRegistry,
-            () => displayModeController.EnterGraphicalMode()
+            () => displayModeController.EnterGraphicalMode(),
+            registryService,
+            displayModeController,
+            bootEnvironmentService
         );
 
         return new KernelServices(
@@ -226,6 +308,7 @@ public sealed class KernelServices {
             timeService,
             assetSeederService,
             assetService,
+            bootEnvironmentService,
             executableDetector,
             executableDispatcher,
             compositor,
@@ -233,7 +316,8 @@ public sealed class KernelServices {
             preOsHost,
             uiSessionHost,
             bootMenu,
-            preOsLogSink
+            preOsLogSink,
+            powerShellEngine
         );
     }
 

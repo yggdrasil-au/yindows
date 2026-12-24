@@ -1,7 +1,9 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
@@ -38,6 +40,7 @@ public sealed class FileExplorerClient : IWindowClient {
     private const uint ControlSurfaceArgb = 0xFF2D2D32u;
     private const uint ControlHoverArgb = 0xFF3A3A40u;
     private const uint AccentArgb = 0xFF0078D7u;
+    private const uint DangerAccentArgb = 0xFFC42B1Cu;
     private const uint WarningBarArgb = 0xFFD83B01u;
     private const uint ProgressTrackArgb = 0xFF404040u;
     private const uint BorderArgb = 0xFF3A3A3Au;
@@ -50,10 +53,20 @@ public sealed class FileExplorerClient : IWindowClient {
     private const uint TextSecondaryArgb = 0xFFAAAAAAu;
     private const uint TextMutedArgb = 0xFF808080u;
     private const int MaxAddressLength = 240;
+    private const int MaxPromptLength = 128;
+    private const int MaxPreviewBytes = 65536;
+    private const int MaxPreviewLines = 400;
 
     /* :: :: Constants :: END :: */
     // //
     /* :: :: Types :: START :: */
+
+    private enum PromptMode {
+        None = 0,
+        NewFolder = 1,
+        RenameFile = 2,
+        ConfirmDelete = 3,
+    }
 
     private enum ActionKind {
         None,
@@ -66,8 +79,17 @@ public sealed class FileExplorerClient : IWindowClient {
         CycleSort,
         ToggleView,
         OpenSelected,
+        NewFolder,
+        RenameSelected,
+        DeleteSelected,
         ScrollPrev,
         ScrollNext,
+        PromptInputBox,
+        PromptConfirm,
+        PromptCancel,
+        PreviewScrollUp,
+        PreviewScrollDown,
+        PreviewClose,
         SidebarThisPc,
         SidebarDrive,
         ItemTile,
@@ -107,6 +129,17 @@ public sealed class FileExplorerClient : IWindowClient {
     private string _statusText = "Ready.";
 
     private bool _hasPendingDriveSpaceScan;
+    private PromptMode _promptMode = PromptMode.None;
+    private string _promptInput = string.Empty;
+    private string _promptTargetPath = string.Empty;
+    private string _promptTargetName = string.Empty;
+    private bool _promptTargetIsDirectory;
+
+    private bool _previewOpen;
+    private string _previewTitle = string.Empty;
+    private readonly List<string> _previewLines = new();
+    private int _previewScrollOffset;
+    private int _previewVisibleLines = 1;
 
     private int _gridColumns = 1;
     private int _visibleRows = 1;
@@ -139,6 +172,9 @@ public sealed class FileExplorerClient : IWindowClient {
     public string StatusText => _statusText;
     public bool CanGoBack => _backStack.Count > 0;
     public bool CanGoForward => _forwardStack.Count > 0;
+    public bool IsPreviewOpen => _previewOpen;
+    public string PreviewTitle => _previewTitle;
+    public IReadOnlyList<string> PreviewLines => _previewLines;
 
     /* :: :: Properties :: END :: */
     // //
@@ -187,7 +223,11 @@ public sealed class FileExplorerClient : IWindowClient {
         }
 
         if (input.ScrollDelta != 0 && _clientBounds.Contains(input.MouseX, input.MouseY)) {
-            ScrollBy(input.ScrollDelta > 0 ? -1 : 1);
+            if (_previewOpen) {
+                ScrollPreview(input.ScrollDelta > 0 ? -3 : 3);
+            } else {
+                ScrollBy(input.ScrollDelta > 0 ? -1 : 1);
+            }
         }
 
         if (input.LeftJustPressed) {
@@ -217,12 +257,21 @@ public sealed class FileExplorerClient : IWindowClient {
         int pad = compositor.Scale(8);
         int topBarH = compositor.Scale(38);
         int subBarH = compositor.Scale(34);
+        int promptH = _promptMode != PromptMode.None ? compositor.Scale(34) : 0;
         int statusH = compositor.Scale(26);
         int sidebarW = Math.Min(compositor.Scale(196), Math.Max(compositor.Scale(120), clientBounds.Width / 4));
 
         UiRect topBarRect = new(clientBounds.X + pad, clientBounds.Y + pad, Math.Max(1, clientBounds.Width - pad * 2), topBarH);
         UiRect subBarRect = new(clientBounds.X + pad, topBarRect.Bottom + pad / 2, Math.Max(1, clientBounds.Width - pad * 2), subBarH);
-        UiRect bodyRect = new(clientBounds.X, subBarRect.Bottom + pad / 2, clientBounds.Width, Math.Max(1, clientBounds.Bottom - statusH - (subBarRect.Bottom + pad / 2)));
+        int bodyTop = subBarRect.Bottom + pad / 2;
+        if (promptH > 0) {
+            UiRect promptRect = new(clientBounds.X + pad, bodyTop, Math.Max(1, clientBounds.Width - pad * 2), promptH);
+            compositor.FillRect(promptRect, ToolbarSurfaceArgb);
+            compositor.DrawRectOutline(promptRect, AccentArgb, 1);
+            bodyTop = promptRect.Bottom + pad / 2;
+        }
+
+        UiRect bodyRect = new(clientBounds.X, bodyTop, clientBounds.Width, Math.Max(1, clientBounds.Bottom - statusH - bodyTop));
         UiRect sidebarRect = new(bodyRect.X, bodyRect.Y, sidebarW, bodyRect.Height);
         UiRect contentRect = new(sidebarRect.Right, bodyRect.Y, Math.Max(1, bodyRect.Width - sidebarW), bodyRect.Height);
         UiRect statusRect = new(clientBounds.X, clientBounds.Bottom - statusH, clientBounds.Width, statusH);
@@ -232,7 +281,7 @@ public sealed class FileExplorerClient : IWindowClient {
         compositor.FillRect(sidebarRect, SidebarBackgroundArgb);
         compositor.FillRect(new UiRect(sidebarRect.Right - 1, sidebarRect.Y, 1, sidebarRect.Height), DividerArgb);
 
-        RenderControls(compositor, sidebarRect, contentRect);
+        RenderControls(compositor, sidebarRect, contentRect, clientBounds);
         RenderStatusBar(compositor, statusRect);
     }
 
@@ -321,6 +370,224 @@ public sealed class FileExplorerClient : IWindowClient {
         InspectFile(entry);
     }
 
+    public void ClosePreview() {
+        if (!_previewOpen) {
+            return;
+        }
+
+        _previewOpen = false;
+        _previewTitle = string.Empty;
+        _previewLines.Clear();
+        _previewScrollOffset = 0;
+        _controlsDirty = true;
+        _host?.Invalidate();
+    }
+
+    public bool CreateFolder(string folderName) {
+        if (_currentPath.Length == 0) {
+            _statusText = "Select a drive first before creating a folder.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        if (_volumes.IsDriveReadOnly(_currentPath)) {
+            _statusText = "Cannot create a folder on a read-only drive.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        string trimmed = folderName.Trim();
+        if (!IsValidEntryName(trimmed)) {
+            _statusText = "Invalid folder name.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        string targetPath = CombineChildPath(_currentPath, trimmed);
+        if (ProtectedSystemPaths.IsProtectedSystemFile(targetPath)) {
+            _statusText = ProtectedSystemPaths.GetProtectionReason(targetPath);
+            _host?.Invalidate();
+            return false;
+        }
+        try {
+            if (_fileSystem.DirectoryExists(targetPath) || _fileSystem.FileExists(targetPath)) {
+                _statusText = $"An item named '{trimmed}' already exists.";
+                _host?.Invalidate();
+                return false;
+            }
+
+            _fileSystem.EnsureDirectory(targetPath);
+            CancelPrompt();
+            ReloadCurrentLocation();
+            SelectItemByName(trimmed);
+            _statusText = $"Created folder '{trimmed}'.";
+            _host?.Invalidate();
+            return true;
+        } catch (IOException ex) {
+            _log?.Warning("FileExplorer", $"CreateFolder failed for '{targetPath}': {ex.Message}");
+            _statusText = $"Create folder failed: {ex.Message}";
+        } catch (UnauthorizedAccessException ex) {
+            _log?.Warning("FileExplorer", $"CreateFolder denied for '{targetPath}': {ex.Message}");
+            _statusText = $"Access denied: {ex.Message}";
+        } catch (ArgumentException ex) {
+            _log?.Warning("FileExplorer", $"CreateFolder invalid path '{targetPath}': {ex.Message}");
+            _statusText = $"Invalid path: {ex.Message}";
+        } catch (NotSupportedException ex) {
+            _log?.Warning("FileExplorer", $"CreateFolder unsupported '{targetPath}': {ex.Message}");
+            _statusText = $"Unsupported operation: {ex.Message}";
+        }
+
+        _host?.Invalidate();
+        return false;
+    }
+
+    public bool RenameSelectedFile(string newName) {
+        if (_currentPath.Length == 0) {
+            _statusText = "Cannot rename a drive on This PC.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        if (_volumes.IsDriveReadOnly(_currentPath)) {
+            _statusText = "Cannot rename items on a read-only drive.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        if (_selectedIndex < 0 || _selectedIndex >= _items.Count) {
+            _statusText = "Select a file to rename.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        ExplorerEntry selected = _items[_selectedIndex];
+        if (selected.IsDrive || selected.IsDirectory) {
+            _statusText = "Directory rename is not supported yet.";
+            _host?.Invalidate();
+            return false;
+        }
+        if (ProtectedSystemPaths.IsProtectedSystemFile(selected.FullPath)) {
+            _statusText = ProtectedSystemPaths.GetProtectionReason(selected.FullPath);
+            _host?.Invalidate();
+            return false;
+        }
+
+        string trimmed = newName.Trim();
+        if (!IsValidEntryName(trimmed)) {
+            _statusText = "Invalid file name.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        if (string.Equals(selected.Name, trimmed, StringComparison.OrdinalIgnoreCase)) {
+            CancelPrompt();
+            return true;
+        }
+
+        string destinationPath = CombineChildPath(_currentPath, trimmed);
+        if (ProtectedSystemPaths.IsProtectedSystemFile(destinationPath)) {
+            _statusText = ProtectedSystemPaths.GetProtectionReason(destinationPath);
+            _host?.Invalidate();
+            return false;
+        }
+        try {
+            if (_fileSystem.FileExists(destinationPath) || _fileSystem.DirectoryExists(destinationPath)) {
+                _statusText = $"An item named '{trimmed}' already exists.";
+                _host?.Invalidate();
+                return false;
+            }
+
+            _fileSystem.MoveFile(selected.FullPath, destinationPath, overwrite: false);
+            CancelPrompt();
+            ReloadCurrentLocation();
+            SelectItemByName(trimmed);
+            _statusText = $"Renamed '{selected.Name}' to '{trimmed}'.";
+            _host?.Invalidate();
+            return true;
+        } catch (IOException ex) {
+            _log?.Warning("FileExplorer", $"Rename failed '{selected.FullPath}' -> '{destinationPath}': {ex.Message}");
+            _statusText = $"Rename failed: {ex.Message}";
+        } catch (UnauthorizedAccessException ex) {
+            _log?.Warning("FileExplorer", $"Rename denied '{selected.FullPath}': {ex.Message}");
+            _statusText = $"Access denied: {ex.Message}";
+        } catch (ArgumentException ex) {
+            _log?.Warning("FileExplorer", $"Rename invalid path '{destinationPath}': {ex.Message}");
+            _statusText = $"Invalid name: {ex.Message}";
+        } catch (NotSupportedException ex) {
+            _log?.Warning("FileExplorer", $"Rename unsupported '{destinationPath}': {ex.Message}");
+            _statusText = $"Unsupported operation: {ex.Message}";
+        }
+
+        _host?.Invalidate();
+        return false;
+    }
+
+    public bool DeleteSelectedItem() {
+        if (_currentPath.Length == 0) {
+            _statusText = "Cannot delete a drive on This PC.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        if (_volumes.IsDriveReadOnly(_currentPath)) {
+            _statusText = "Cannot delete items on a read-only drive.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        if (_selectedIndex < 0 || _selectedIndex >= _items.Count) {
+            _statusText = "Select an item to delete.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        ExplorerEntry selected = _items[_selectedIndex];
+        if (selected.IsDrive) {
+            _statusText = "Cannot delete a mounted drive.";
+            _host?.Invalidate();
+            return false;
+        }
+        if (ProtectedSystemPaths.IsProtectedSystemFile(selected.FullPath)) {
+            _statusText = ProtectedSystemPaths.GetProtectionReason(selected.FullPath);
+            _host?.Invalidate();
+            return false;
+        }
+
+        try {
+            if (selected.IsDirectory) {
+                _fileSystem.DeleteDirectory(selected.FullPath, recursive: true);
+            } else {
+                _fileSystem.DeleteFile(selected.FullPath);
+            }
+
+            if (_previewOpen) {
+                ClosePreview();
+            }
+
+            CancelPrompt();
+            _selectedIndex = -1;
+            ReloadCurrentLocation();
+            _statusText = $"Deleted '{selected.Name}'.";
+            _host?.Invalidate();
+            return true;
+        } catch (IOException ex) {
+            _log?.Warning("FileExplorer", $"Delete failed '{selected.FullPath}': {ex.Message}");
+            _statusText = $"Delete failed: {ex.Message}";
+        } catch (UnauthorizedAccessException ex) {
+            _log?.Warning("FileExplorer", $"Delete denied '{selected.FullPath}': {ex.Message}");
+            _statusText = $"Access denied: {ex.Message}";
+        } catch (ArgumentException ex) {
+            _log?.Warning("FileExplorer", $"Delete invalid path '{selected.FullPath}': {ex.Message}");
+            _statusText = $"Invalid path: {ex.Message}";
+        } catch (NotSupportedException ex) {
+            _log?.Warning("FileExplorer", $"Delete unsupported '{selected.FullPath}': {ex.Message}");
+            _statusText = $"Unsupported operation: {ex.Message}";
+        }
+
+        _host?.Invalidate();
+        return false;
+    }
+
     /* :: :: Navigation & Operations :: END :: */
     // //
     /* :: :: Data Loading & Sorting :: START :: */
@@ -341,6 +608,11 @@ public sealed class FileExplorerClient : IWindowClient {
         _currentPath = normalized;
         _addressText = _currentPath.Length == 0 ? "This PC" : _currentPath;
         _addressBarFocused = false;
+        _previewOpen = false;
+        _previewTitle = string.Empty;
+        _previewLines.Clear();
+        _previewScrollOffset = 0;
+        CancelPrompt(invalidate: false);
         _scrollRowOffset = 0;
         _selectedIndex = -1;
         _lastClickedItemIndex = -1;
@@ -519,44 +791,102 @@ public sealed class FileExplorerClient : IWindowClient {
     }
 
     private void InspectFile(ExplorerEntry entry) {
-        if (_executableDispatcher is null) {
-            _statusText = $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})";
-            _host?.Invalidate();
+        ExecutableProbeInfo? probe = null;
+        if (_executableDispatcher is not null) {
+            ExecutionDispatchResult dispatch = _executableDispatcher.Dispatch(entry.FullPath);
+            probe = dispatch.ProbeInfo;
+            if (probe.IsValidHeader) {
+                ClosePreview();
+                _statusText = $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})  |  {probe.Format} {probe.TargetArchitecture} ({probe.SubsystemHint})";
+                _host?.Invalidate();
+                return;
+            }
+        }
+
+        if (TryOpenTextPreview(entry, probe)) {
             return;
         }
 
-        ExecutionDispatchResult dispatch = _executableDispatcher.Dispatch(entry.FullPath);
-        ExecutableProbeInfo probe = dispatch.ProbeInfo;
-        if (probe.IsValidHeader) {
-            _statusText = $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})  |  {probe.Format} {probe.TargetArchitecture} ({probe.SubsystemHint})";
-        } else {
-            _statusText = $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})  |  Data file";
-        }
+        _statusText = probe is not null
+            ? $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})  |  Data file"
+            : $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})";
         _host?.Invalidate();
+    }
+
+    private bool TryOpenTextPreview(ExplorerEntry entry, ExecutableProbeInfo? probe) {
+        bool isKnownText = IsKnownTextExtension(entry.Name);
+        if (!isKnownText && (entry.SizeBytes > MaxPreviewBytes || (probe is not null && probe.Format != ExecutableFormat.Unknown))) {
+            return false;
+        }
+
+        try {
+            byte[] sample = _fileSystem.ReadHeaderBytes(entry.FullPath, Math.Min(256, (int)Math.Max(0, entry.SizeBytes)));
+            if (!isKnownText && ContainsBinaryNullByte(sample)) {
+                return false;
+            }
+
+            string text;
+            bool truncated = entry.SizeBytes > MaxPreviewBytes;
+            if (!truncated) {
+                text = _fileSystem.ReadAllText(entry.FullPath);
+            } else {
+                byte[] head = _fileSystem.ReadHeaderBytes(entry.FullPath, MaxPreviewBytes);
+                text = Encoding.UTF8.GetString(head);
+            }
+
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            string[] split = normalized.Split('\n');
+            _previewLines.Clear();
+            int count = Math.Min(split.Length, MaxPreviewLines);
+            for (int i = 0; i < count; i++) {
+                _previewLines.Add(split[i].Replace("\t", "    "));
+            }
+            if (split.Length > MaxPreviewLines || truncated) {
+                _previewLines.Add("[... truncated for preview ...]");
+            }
+            if (_previewLines.Count == 0) {
+                _previewLines.Add("(Empty file)");
+            }
+
+            _previewOpen = true;
+            _previewTitle = $"{entry.Name} ({FormatBytes(entry.SizeBytes)})";
+            _previewScrollOffset = 0;
+            _controlsDirty = true;
+            _statusText = $"Previewing {entry.Name} ({_previewLines.Count} line(s)). Press Esc or Close to return.";
+            _host?.Invalidate();
+            return true;
+        } catch (IOException ex) {
+            _log?.Warning("FileExplorer", $"Preview failed for '{entry.FullPath}': {ex.Message}");
+            _statusText = $"Preview failed: {ex.Message}";
+        } catch (UnauthorizedAccessException ex) {
+            _log?.Warning("FileExplorer", $"Preview denied for '{entry.FullPath}': {ex.Message}");
+            _statusText = $"Access denied: {ex.Message}";
+        } catch (ArgumentException ex) {
+            _log?.Warning("FileExplorer", $"Preview invalid path '{entry.FullPath}': {ex.Message}");
+            _statusText = $"Invalid path: {ex.Message}";
+        } catch (NotSupportedException ex) {
+            _log?.Warning("FileExplorer", $"Preview unsupported '{entry.FullPath}': {ex.Message}");
+            _statusText = $"Unsupported operation: {ex.Message}";
+        }
+
+        _host?.Invalidate();
+        return false;
     }
 
     /* :: :: Data Loading & Sorting :: END :: */
     // //
     /* :: :: Rendering Helpers :: START :: */
 
-    private void RenderControls(ICompositor compositor, UiRect sidebarRect, UiRect contentRect) {
+    private void RenderControls(ICompositor compositor, UiRect sidebarRect, UiRect contentRect, UiRect clientBounds) {
         int btnFont = compositor.ScaleFont(13);
         int smallFont = compositor.ScaleFont(12);
         int sidePad = compositor.Scale(12);
-
-        compositor.DrawText("Locations", sidebarRect.X + sidePad, sidebarRect.Y + compositor.Scale(8), smallFont, TextMutedArgb);
-
         bool isRoot = _currentPath.Length == 0;
-        if (!isRoot && !_isGridMode) {
-            int hdrH = compositor.Scale(28);
-            UiRect headerRect = new(contentRect.X, contentRect.Y, contentRect.Width, hdrH);
-            compositor.FillRect(headerRect, ToolbarSurfaceArgb);
-            GetDetailColumnPositions(headerRect, compositor, out int nameX, out int typeX, out int sizeX);
-            int hy = headerRect.Y + Math.Max(0, (headerRect.Height - compositor.MeasureTextHeight(smallFont)) / 2);
-            compositor.DrawText("Name", nameX, hy, smallFont, TextSecondaryArgb);
-            compositor.DrawText("Type", typeX, hy, smallFont, TextSecondaryArgb);
-            compositor.DrawText("Size", sizeX, hy, smallFont, TextSecondaryArgb);
-        }
+        bool isWritable = !isRoot && !_volumes.IsDriveReadOnly(_currentPath);
+        bool hasSelection = _selectedIndex >= 0 && _selectedIndex < _items.Count;
+        bool selectedProtected = hasSelection && ProtectedSystemPaths.IsProtectedSystemFile(_items[_selectedIndex].FullPath);
+        bool canRename = isWritable && hasSelection && !selectedProtected && !_items[_selectedIndex].IsDirectory && !_items[_selectedIndex].IsDrive;
+        bool canDelete = isWritable && hasSelection && !selectedProtected && !_items[_selectedIndex].IsDrive;
 
         for (int index = 0; index < _controls.Count; index++) {
             UiControl control = _controls[index];
@@ -581,38 +911,156 @@ public sealed class FileExplorerClient : IWindowClient {
                     DrawToolbarButton(compositor, control.Rect, "Go", btnFont, isHovered, true, AccentArgb);
                     break;
                 case ActionKind.CycleSort:
-                    DrawToolbarButton(compositor, control.Rect, $"Sort: {_sortMode}", btnFont, isHovered, !isRoot);
+                    DrawToolbarButton(compositor, control.Rect, $"Sort: {_sortMode}", btnFont, isHovered, !isRoot && !_previewOpen);
                     break;
                 case ActionKind.ToggleView:
-                    DrawToolbarButton(compositor, control.Rect, _isGridMode ? "View: Grid" : "View: List", btnFont, isHovered, !isRoot);
+                    DrawToolbarButton(compositor, control.Rect, _isGridMode ? "View: Grid" : "View: List", btnFont, isHovered, !isRoot && !_previewOpen);
                     break;
                 case ActionKind.OpenSelected:
-                    DrawToolbarButton(compositor, control.Rect, "Open", btnFont, isHovered, _selectedIndex >= 0 && _selectedIndex < _items.Count);
+                    DrawToolbarButton(compositor, control.Rect, "Open", btnFont, isHovered, hasSelection && !_previewOpen);
+                    break;
+                case ActionKind.NewFolder:
+                    DrawToolbarButton(compositor, control.Rect, "New Dir", btnFont, isHovered, isWritable && !_previewOpen);
+                    break;
+                case ActionKind.RenameSelected:
+                    DrawToolbarButton(compositor, control.Rect, "Rename", btnFont, isHovered, canRename && !_previewOpen);
+                    break;
+                case ActionKind.DeleteSelected:
+                    DrawToolbarButton(compositor, control.Rect, "Delete", btnFont, isHovered, canDelete && !_previewOpen);
                     break;
                 case ActionKind.ScrollPrev:
-                    DrawToolbarButton(compositor, control.Rect, "Prev", btnFont, isHovered, _scrollRowOffset > 0);
+                    DrawToolbarButton(compositor, control.Rect, "Prev", btnFont, isHovered, _previewOpen ? _previewScrollOffset > 0 : _scrollRowOffset > 0);
                     break;
                 case ActionKind.ScrollNext:
-                    DrawToolbarButton(compositor, control.Rect, "Next", btnFont, isHovered, CanScrollNext());
+                    DrawToolbarButton(compositor, control.Rect, "Next", btnFont, isHovered, _previewOpen ? _previewScrollOffset + _previewVisibleLines < _previewLines.Count : CanScrollNext());
                     break;
-                case ActionKind.SidebarThisPc:
-                    DrawSidebarItem(compositor, control.Rect, "This PC", btnFont, isRoot, isHovered, DriveIconArgb);
+                case ActionKind.PromptInputBox:
+                    DrawPromptBarInput(compositor, control.Rect, btnFont);
                     break;
-                case ActionKind.SidebarDrive:
-                    if (control.Index >= 0 && control.Index < _sidebarDrives.Count) {
-                        string drv = _sidebarDrives[control.Index];
-                        bool active = _currentPath.StartsWith(drv, StringComparison.OrdinalIgnoreCase);
-                        string label = _volumes.IsDriveReadOnly(drv) ? $"{drv} (RO)" : drv;
-                        DrawSidebarItem(compositor, control.Rect, label, btnFont, active, isHovered, DriveIconArgb);
-                    }
+                case ActionKind.PromptConfirm:
+                    DrawToolbarButton(
+                        compositor,
+                        control.Rect,
+                        _promptMode == PromptMode.ConfirmDelete ? "Delete" : "Confirm",
+                        btnFont,
+                        isHovered,
+                        true,
+                        _promptMode == PromptMode.ConfirmDelete ? DangerAccentArgb : AccentArgb
+                    );
                     break;
-                case ActionKind.ItemTile:
-                    if (control.Index >= 0 && control.Index < _items.Count) {
-                        RenderExplorerItem(compositor, control.Rect, _items[control.Index], control.Index == _selectedIndex, isHovered);
-                    }
+                case ActionKind.PromptCancel:
+                    DrawToolbarButton(compositor, control.Rect, "Cancel", btnFont, isHovered, true);
                     break;
             }
         }
+
+        try {
+            compositor.SetClipRect(sidebarRect);
+            compositor.DrawText("Locations", sidebarRect.X + sidePad, sidebarRect.Y + compositor.Scale(8), smallFont, TextMutedArgb);
+            for (int index = 0; index < _controls.Count; index++) {
+                UiControl control = _controls[index];
+                bool isHovered = _hoveredControlIndex == index;
+                if (control.Kind == ActionKind.SidebarThisPc) {
+                    DrawSidebarItem(compositor, control.Rect, "This PC", btnFont, isRoot, isHovered, DriveIconArgb);
+                } else if (control.Kind == ActionKind.SidebarDrive && control.Index >= 0 && control.Index < _sidebarDrives.Count) {
+                    string drv = _sidebarDrives[control.Index];
+                    bool active = _currentPath.StartsWith(drv, StringComparison.OrdinalIgnoreCase);
+                    string label = _volumes.IsDriveReadOnly(drv) ? $"{drv} (RO)" : drv;
+                    DrawSidebarItem(compositor, control.Rect, label, btnFont, active, isHovered, DriveIconArgb);
+                }
+            }
+
+            compositor.SetClipRect(contentRect);
+            if (_previewOpen) {
+                RenderPreviewPane(compositor, contentRect);
+            } else {
+                if (!isRoot && !_isGridMode) {
+                    int hdrH = compositor.Scale(28);
+                    UiRect headerRect = new(contentRect.X, contentRect.Y, contentRect.Width, hdrH);
+                    compositor.FillRect(headerRect, ToolbarSurfaceArgb);
+                    GetDetailColumnPositions(headerRect, compositor, out int nameX, out int typeX, out int sizeX);
+                    int hy = headerRect.Y + Math.Max(0, (headerRect.Height - compositor.MeasureTextHeight(smallFont)) / 2);
+                    compositor.DrawText("Name", nameX, hy, smallFont, TextSecondaryArgb);
+                    compositor.DrawText("Type", typeX, hy, smallFont, TextSecondaryArgb);
+                    compositor.DrawText("Size", sizeX, hy, smallFont, TextSecondaryArgb);
+                }
+
+                for (int index = 0; index < _controls.Count; index++) {
+                    UiControl control = _controls[index];
+                    if (control.Kind == ActionKind.ItemTile && control.Index >= 0 && control.Index < _items.Count) {
+                        RenderExplorerItem(compositor, control.Rect, _items[control.Index], control.Index == _selectedIndex, _hoveredControlIndex == index);
+                    }
+                }
+            }
+        } finally {
+            compositor.SetClipRect(clientBounds);
+        }
+    }
+
+    private void RenderPreviewPane(ICompositor compositor, UiRect contentRect) {
+        int hdrH = compositor.Scale(34);
+        int pad = compositor.Scale(10);
+        int hdrFont = compositor.ScaleFont(13);
+        int codeFont = compositor.ScaleFont(12);
+        UiRect headerRect = new(contentRect.X, contentRect.Y, contentRect.Width, hdrH);
+        compositor.FillRect(headerRect, ToolbarSurfaceArgb);
+        compositor.FillRect(new UiRect(headerRect.X, headerRect.Bottom - 1, headerRect.Width, 1), DividerArgb);
+
+        int btnsLeft = headerRect.Right - compositor.Scale(12);
+        for (int i = 0; i < _controls.Count; i++) {
+            UiControl c = _controls[i];
+            bool isHovered = _hoveredControlIndex == i;
+            if (c.Kind == ActionKind.PreviewScrollUp) {
+                DrawToolbarButton(compositor, c.Rect, "Up", codeFont, isHovered, _previewScrollOffset > 0);
+                btnsLeft = Math.Min(btnsLeft, c.Rect.X - pad);
+            } else if (c.Kind == ActionKind.PreviewScrollDown) {
+                DrawToolbarButton(compositor, c.Rect, "Down", codeFont, isHovered, _previewScrollOffset + _previewVisibleLines < _previewLines.Count);
+                btnsLeft = Math.Min(btnsLeft, c.Rect.X - pad);
+            } else if (c.Kind == ActionKind.PreviewClose) {
+                DrawToolbarButton(compositor, c.Rect, "Close", codeFont, isHovered, true, AccentArgb);
+                btnsLeft = Math.Min(btnsLeft, c.Rect.X - pad);
+            }
+        }
+
+        int titleMaxW = Math.Max(20, btnsLeft - (headerRect.X + pad));
+        int titleY = headerRect.Y + Math.Max(0, (hdrH - compositor.MeasureTextHeight(hdrFont)) / 2);
+        compositor.DrawText(ClipText(compositor, _previewTitle, hdrFont, titleMaxW), headerRect.X + pad, titleY, hdrFont, TextPrimaryArgb);
+
+        int lineH = compositor.MeasureTextHeight(codeFont) + compositor.Scale(4);
+        int textTop = headerRect.Bottom + compositor.Scale(6);
+        int availH = Math.Max(lineH, contentRect.Bottom - textTop - compositor.Scale(4));
+        _previewVisibleLines = Math.Max(1, availH / Math.Max(1, lineH));
+        int numColW = compositor.Scale(44);
+        int textX = contentRect.X + pad + numColW;
+        int textMaxW = Math.Max(20, contentRect.Right - textX - pad);
+
+        for (int row = 0; row < _previewVisibleLines; row++) {
+            int lineIdx = _previewScrollOffset + row;
+            if (lineIdx >= _previewLines.Count) {
+                break;
+            }
+            int y = textTop + row * lineH;
+            string lineNum = (lineIdx + 1).ToString("000", CultureInfo.InvariantCulture);
+            compositor.DrawText(lineNum, contentRect.X + pad, y, codeFont, TextMutedArgb);
+            compositor.DrawText(ClipText(compositor, _previewLines[lineIdx], codeFont, textMaxW), textX, y, codeFont, TextPrimaryArgb);
+        }
+    }
+
+    private void DrawPromptBarInput(ICompositor compositor, UiRect rect, int fontSize) {
+        if (_promptMode == PromptMode.ConfirmDelete) {
+            int textY = rect.Y + Math.Max(0, (rect.Height - compositor.MeasureTextHeight(fontSize)) / 2);
+            string kind = _promptTargetIsDirectory ? "folder" : "file";
+            string msg = $"Confirm delete {kind}: '{_promptTargetName}'?";
+            compositor.DrawText(ClipText(compositor, msg, fontSize, Math.Max(16, rect.Width - 8)), rect.X + 4, textY, fontSize, WarningBarArgb);
+            return;
+        }
+
+        string label = _promptMode == PromptMode.NewFolder ? "New folder: " : "Rename to: ";
+        compositor.FillRect(rect, InputBgArgb);
+        compositor.DrawRectOutline(rect, AccentArgb, 1);
+        int pad = compositor.Scale(8);
+        int ty = rect.Y + Math.Max(0, (rect.Height - compositor.MeasureTextHeight(fontSize)) / 2);
+        compositor.DrawText(ClipText(compositor, $"{label}{_promptInput}_", fontSize, Math.Max(16, rect.Width - pad * 2)), rect.X + pad, ty, fontSize, TextPrimaryArgb);
     }
 
     private void RenderExplorerItem(
@@ -658,7 +1106,7 @@ public sealed class FileExplorerClient : IWindowClient {
                 string usageText = $"{FormatBytes((long)usedBytes)} used of {FormatBytes((long)entry.TotalBytes)}";
                 compositor.DrawText(ClipText(compositor, usageText, subFont, textW), textX, barY + barH + compositor.Scale(4), subFont, TextSecondaryArgb);
             } else {
-                compositor.DrawText("Mounted volume", textX, barY + barH + compositor.Scale(4), subFont, TextSecondaryArgb);
+                compositor.DrawText(ClipText(compositor, "Mounted volume", subFont, textW), textX, barY + barH + compositor.Scale(4), subFont, TextSecondaryArgb);
             }
             return;
         }
@@ -705,13 +1153,18 @@ public sealed class FileExplorerClient : IWindowClient {
         int nameMaxW = Math.Max(20, typeX - nameX - compositor.Scale(8));
         compositor.DrawText(ClipText(compositor, entry.Name, rowFont, nameMaxW), nameX, textY, rowFont, TextPrimaryArgb);
 
-        string typeLabel = entry.IsDirectory ? "Folder" : GetFileTypeLabel(entry.Name);
+        string typeLabel = entry.IsDirectory
+            ? "Folder"
+            : ProtectedSystemPaths.IsProtectedSystemFile(entry.FullPath)
+                ? "System File"
+                : GetFileTypeLabel(entry.Name);
         int typeMaxW = Math.Max(20, sizeX - typeX - compositor.Scale(8));
         compositor.DrawText(ClipText(compositor, typeLabel, rowFont, typeMaxW), typeX, textY, rowFont, isSelected ? TextPrimaryArgb : TextSecondaryArgb);
 
         if (!entry.IsDirectory) {
             string sizeLabel = FormatBytes(entry.SizeBytes);
-            compositor.DrawText(sizeLabel, sizeX, textY, rowFont, isSelected ? TextPrimaryArgb : TextSecondaryArgb);
+            int sizeMaxW = Math.Max(16, rect.Right - sizeX - compositor.Scale(6));
+            compositor.DrawText(ClipText(compositor, sizeLabel, rowFont, sizeMaxW), sizeX, textY, rowFont, isSelected ? TextPrimaryArgb : TextSecondaryArgb);
         }
     }
 
@@ -747,11 +1200,13 @@ public sealed class FileExplorerClient : IWindowClient {
         uint fill = overrideFill ?? (isHovered && isEnabled ? ControlHoverArgb : ControlSurfaceArgb);
         compositor.FillRect(rect, fill);
         compositor.DrawRectOutline(rect, isHovered && isEnabled ? AccentArgb : BorderArgb, 1);
-        int tw = compositor.MeasureTextWidth(label, fontSize);
+        int padX = Math.Max(3, compositor.Scale(4));
+        string clipped = ClipText(compositor, label, fontSize, Math.Max(8, rect.Width - padX * 2));
+        int tw = compositor.MeasureTextWidth(clipped, fontSize);
         int th = compositor.MeasureTextHeight(fontSize);
         compositor.DrawText(
-            label,
-            rect.X + Math.Max(4, (rect.Width - tw) / 2),
+            clipped,
+            rect.X + Math.Max(padX, (rect.Width - tw) / 2),
             rect.Y + Math.Max(0, (rect.Height - th) / 2),
             fontSize,
             isEnabled ? TextPrimaryArgb : TextMutedArgb
@@ -853,22 +1308,59 @@ public sealed class FileExplorerClient : IWindowClient {
         // Secondary toolbar
         int subY = subBar.Y + s(4);
         int subBtnH = Math.Max(16, subBarH - s(8));
-        int sx = subBar.X + s(4);
-        int sortW = s(96);
-        int viewW = s(96);
-        int openW = s(72);
-        _controls.Add(new UiControl(new UiRect(sx, subY, sortW, subBtnH), ActionKind.CycleSort, 0));
-        sx += sortW + navGap;
-        _controls.Add(new UiControl(new UiRect(sx, subY, viewW, subBtnH), ActionKind.ToggleView, 0));
-        sx += viewW + navGap;
-        _controls.Add(new UiControl(new UiRect(sx, subY, openW, subBtnH), ActionKind.OpenSelected, 0));
-
-        int pageBtnW = s(58);
+        int pageBtnW = s(52);
+        int rightEdge = subBar.Right - s(4) - pageBtnW * 2 - navGap * 2;
         _controls.Add(new UiControl(new UiRect(subBar.Right - s(4) - pageBtnW * 2 - navGap, subY, pageBtnW, subBtnH), ActionKind.ScrollPrev, 0));
         _controls.Add(new UiControl(new UiRect(subBar.Right - s(4) - pageBtnW, subY, pageBtnW, subBtnH), ActionKind.ScrollNext, 0));
 
-        // Sidebar Locations
+        int sx = subBar.X + s(4);
+        int availLeftW = Math.Max(120, rightEdge - sx);
+        int[] leftPref = { s(86), s(84), s(60), s(74), s(72), s(68) };
+        ActionKind[] leftKinds = {
+            ActionKind.CycleSort,
+            ActionKind.ToggleView,
+            ActionKind.OpenSelected,
+            ActionKind.NewFolder,
+            ActionKind.RenameSelected,
+            ActionKind.DeleteSelected,
+        };
+        int prefTotal = 0;
+        for (int i = 0; i < leftPref.Length; i++) {
+            prefTotal += leftPref[i];
+        }
+        int gaps = navGap * (leftPref.Length - 1);
+        if (prefTotal + gaps <= availLeftW) {
+            for (int i = 0; i < leftKinds.Length; i++) {
+                _controls.Add(new UiControl(new UiRect(sx, subY, leftPref[i], subBtnH), leftKinds[i], 0));
+                sx += leftPref[i] + navGap;
+            }
+        } else {
+            int remW = Math.Max(leftKinds.Length, availLeftW - gaps);
+            for (int i = 0; i < leftKinds.Length; i++) {
+                int w = i == leftKinds.Length - 1
+                    ? Math.Max(16, rightEdge - sx)
+                    : Math.Max(16, remW * leftPref[i] / prefTotal);
+                _controls.Add(new UiControl(new UiRect(sx, subY, w, subBtnH), leftKinds[i], 0));
+                sx += w + navGap;
+            }
+        }
+
         int bodyY = subBar.Bottom + pad / 2;
+        if (_promptMode != PromptMode.None) {
+            int promptH = s(34);
+            UiRect promptBar = new(_clientBounds.X + pad, bodyY, Math.Max(1, _clientBounds.Width - pad * 2), promptH);
+            int pBtnY = promptBar.Y + s(4);
+            int pBtnH = Math.Max(16, promptH - s(8));
+            int pConfirmW = s(76);
+            int pCancelW = s(72);
+            int inputW = Math.Max(60, promptBar.Width - s(16) - pConfirmW - pCancelW - navGap * 2);
+            _controls.Add(new UiControl(new UiRect(promptBar.X + s(4), pBtnY, inputW, pBtnH), ActionKind.PromptInputBox, 0));
+            _controls.Add(new UiControl(new UiRect(promptBar.Right - s(4) - pCancelW - navGap - pConfirmW, pBtnY, pConfirmW, pBtnH), ActionKind.PromptConfirm, 0));
+            _controls.Add(new UiControl(new UiRect(promptBar.Right - s(4) - pCancelW, pBtnY, pCancelW, pBtnH), ActionKind.PromptCancel, 0));
+            bodyY = promptBar.Bottom + pad / 2;
+        }
+
+        // Sidebar Locations
         int bodyH = Math.Max(1, _clientBounds.Bottom - statusH - bodyY);
         int sidebarW = Math.Min(s(196), Math.Max(s(120), _clientBounds.Width / 4));
         int sideItemX = _clientBounds.X + s(6);
@@ -886,9 +1378,24 @@ public sealed class FileExplorerClient : IWindowClient {
             sideY += sideItemH + s(2);
         }
 
-        // Content Items
+        // Content Items or Text Preview Header
         int contentX = _clientBounds.X + sidebarW;
         int contentW = Math.Max(1, _clientBounds.Width - sidebarW);
+        if (_previewOpen) {
+            int hdrH = s(34);
+            int pvy = bodyY + s(4);
+            int pvh = Math.Max(16, hdrH - s(8));
+            int closeW = s(64);
+            int scW = s(52);
+            int pvx = contentX + contentW - s(8);
+            _controls.Add(new UiControl(new UiRect(pvx - closeW, pvy, closeW, pvh), ActionKind.PreviewClose, 0));
+            pvx -= closeW + navGap;
+            _controls.Add(new UiControl(new UiRect(pvx - scW, pvy, scW, pvh), ActionKind.PreviewScrollDown, 0));
+            pvx -= scW + navGap;
+            _controls.Add(new UiControl(new UiRect(pvx - scW, pvy, scW, pvh), ActionKind.PreviewScrollUp, 0));
+            return;
+        }
+
         bool isRoot = _currentPath.Length == 0;
         int itemsTop = isRoot || _isGridMode ? bodyY + s(8) : bodyY + s(32);
         int itemsBottom = bodyY + bodyH - s(4);
@@ -904,7 +1411,7 @@ public sealed class FileExplorerClient : IWindowClient {
             BuildGridItemControls(contentX + s(8), itemsTop, tileW, tileH, gap);
         } else if (_isGridMode) {
             int tileW = s(104);
-            int tileH = s(98);
+            int tileH = s(104);
             int gap = s(8);
             int innerW = Math.Max(tileW, contentW - s(16));
             _gridColumns = Math.Max(1, (innerW + gap) / (tileW + gap));
@@ -976,19 +1483,59 @@ public sealed class FileExplorerClient : IWindowClient {
                 NavigateTo(_addressText);
                 break;
             case ActionKind.CycleSort:
-                CycleSortMode();
+                if (!_previewOpen) {
+                    CycleSortMode();
+                }
                 break;
             case ActionKind.ToggleView:
-                SetViewMode(!_isGridMode);
+                if (!_previewOpen) {
+                    SetViewMode(!_isGridMode);
+                }
                 break;
             case ActionKind.OpenSelected:
-                OpenItemAt(_selectedIndex);
+                if (!_previewOpen) {
+                    OpenItemAt(_selectedIndex);
+                }
+                break;
+            case ActionKind.NewFolder:
+                BeginNewFolderPrompt();
+                break;
+            case ActionKind.RenameSelected:
+                BeginRenamePrompt();
+                break;
+            case ActionKind.DeleteSelected:
+                BeginDeletePrompt();
                 break;
             case ActionKind.ScrollPrev:
-                ScrollBy(-1);
+                if (_previewOpen) {
+                    ScrollPreview(-Math.Max(1, _previewVisibleLines - 1));
+                } else {
+                    ScrollBy(-1);
+                }
                 break;
             case ActionKind.ScrollNext:
-                ScrollBy(1);
+                if (_previewOpen) {
+                    ScrollPreview(Math.Max(1, _previewVisibleLines - 1));
+                } else {
+                    ScrollBy(1);
+                }
+                break;
+            case ActionKind.PromptInputBox:
+                break;
+            case ActionKind.PromptConfirm:
+                ConfirmPrompt();
+                break;
+            case ActionKind.PromptCancel:
+                CancelPrompt();
+                break;
+            case ActionKind.PreviewScrollUp:
+                ScrollPreview(-3);
+                break;
+            case ActionKind.PreviewScrollDown:
+                ScrollPreview(3);
+                break;
+            case ActionKind.PreviewClose:
+                ClosePreview();
                 break;
             case ActionKind.SidebarThisPc:
                 NavigateTo(string.Empty);
@@ -1032,6 +1579,21 @@ public sealed class FileExplorerClient : IWindowClient {
     private void HandleKeyboard(IReadOnlyList<UiKeyPress> keys, DateTime localNow) {
         for (int index = 0; index < keys.Count; index++) {
             UiKeyPress key = keys[index];
+            if (_promptMode != PromptMode.None) {
+                if (key.Key == ConsoleKey.Enter) {
+                    ConfirmPrompt();
+                } else if (key.Key == ConsoleKey.Escape) {
+                    CancelPrompt();
+                } else if (key.Key == ConsoleKey.Backspace && _promptInput.Length > 0 && _promptMode != PromptMode.ConfirmDelete) {
+                    _promptInput = _promptInput.Substring(0, _promptInput.Length - 1);
+                    _host?.Invalidate();
+                } else if (key.KeyChar >= ' ' && key.KeyChar <= '~' && _promptInput.Length < MaxPromptLength && _promptMode != PromptMode.ConfirmDelete) {
+                    _promptInput += key.KeyChar;
+                    _host?.Invalidate();
+                }
+                continue;
+            }
+
             if (_addressBarFocused) {
                 if (key.Key == ConsoleKey.Enter) {
                     NavigateTo(_addressText);
@@ -1049,10 +1611,29 @@ public sealed class FileExplorerClient : IWindowClient {
                 continue;
             }
 
+            if (_previewOpen) {
+                if (key.Key == ConsoleKey.Escape) {
+                    ClosePreview();
+                } else if (key.Key == ConsoleKey.UpArrow) {
+                    ScrollPreview(-1);
+                } else if (key.Key == ConsoleKey.DownArrow) {
+                    ScrollPreview(1);
+                } else if (key.Key == ConsoleKey.PageUp) {
+                    ScrollPreview(-Math.Max(1, _previewVisibleLines - 1));
+                } else if (key.Key == ConsoleKey.PageDown) {
+                    ScrollPreview(Math.Max(1, _previewVisibleLines - 1));
+                }
+                continue;
+            }
+
             if (key.Key == ConsoleKey.Backspace) {
                 NavigateUp();
             } else if (key.Key == ConsoleKey.Enter && _selectedIndex >= 0) {
                 OpenItemAt(_selectedIndex);
+            } else if (key.Key == ConsoleKey.F2 && _selectedIndex >= 0) {
+                BeginRenamePrompt();
+            } else if (key.Key == ConsoleKey.Delete && _selectedIndex >= 0) {
+                BeginDeletePrompt();
             } else if (key.Key == ConsoleKey.UpArrow && _items.Count > 0) {
                 _selectedIndex = Math.Max(0, _selectedIndex <= 0 ? 0 : _selectedIndex - 1);
                 EnsureSelectionVisible();
@@ -1063,6 +1644,173 @@ public sealed class FileExplorerClient : IWindowClient {
                 _host?.Invalidate();
             }
         }
+    }
+
+    private void BeginNewFolderPrompt() {
+        if (_currentPath.Length == 0 || _volumes.IsDriveReadOnly(_currentPath) || _previewOpen) {
+            return;
+        }
+        _promptMode = PromptMode.NewFolder;
+        _promptInput = string.Empty;
+        _promptTargetPath = string.Empty;
+        _promptTargetName = string.Empty;
+        _promptTargetIsDirectory = false;
+        _controlsDirty = true;
+        _host?.Invalidate();
+    }
+
+    private void BeginRenamePrompt() {
+        if (_currentPath.Length == 0
+            || _volumes.IsDriveReadOnly(_currentPath)
+            || _previewOpen
+            || _selectedIndex < 0
+            || _selectedIndex >= _items.Count) {
+            return;
+        }
+
+        ExplorerEntry selected = _items[_selectedIndex];
+        if (selected.IsDrive || selected.IsDirectory) {
+            _statusText = "Directory rename is not supported yet.";
+            _host?.Invalidate();
+            return;
+        }
+        if (ProtectedSystemPaths.IsProtectedSystemFile(selected.FullPath)) {
+            _statusText = ProtectedSystemPaths.GetProtectionReason(selected.FullPath);
+            _host?.Invalidate();
+            return;
+        }
+
+        _promptMode = PromptMode.RenameFile;
+        _promptInput = selected.Name;
+        _promptTargetPath = selected.FullPath;
+        _promptTargetName = selected.Name;
+        _promptTargetIsDirectory = false;
+        _controlsDirty = true;
+        _host?.Invalidate();
+    }
+
+    private void BeginDeletePrompt() {
+        if (_currentPath.Length == 0
+            || _volumes.IsDriveReadOnly(_currentPath)
+            || _previewOpen
+            || _selectedIndex < 0
+            || _selectedIndex >= _items.Count) {
+            return;
+        }
+
+        ExplorerEntry selected = _items[_selectedIndex];
+        if (selected.IsDrive) {
+            return;
+        }
+        if (ProtectedSystemPaths.IsProtectedSystemFile(selected.FullPath)) {
+            _statusText = ProtectedSystemPaths.GetProtectionReason(selected.FullPath);
+            _host?.Invalidate();
+            return;
+        }
+
+        _promptMode = PromptMode.ConfirmDelete;
+        _promptInput = string.Empty;
+        _promptTargetPath = selected.FullPath;
+        _promptTargetName = selected.Name;
+        _promptTargetIsDirectory = selected.IsDirectory;
+        _controlsDirty = true;
+        _host?.Invalidate();
+    }
+
+    private void ConfirmPrompt() {
+        switch (_promptMode) {
+            case PromptMode.NewFolder:
+                CreateFolder(_promptInput);
+                break;
+            case PromptMode.RenameFile:
+                RenameSelectedFile(_promptInput);
+                break;
+            case PromptMode.ConfirmDelete:
+                DeleteSelectedItem();
+                break;
+        }
+    }
+
+    private void CancelPrompt(bool invalidate = true) {
+        if (_promptMode == PromptMode.None) {
+            return;
+        }
+        _promptMode = PromptMode.None;
+        _promptInput = string.Empty;
+        _promptTargetPath = string.Empty;
+        _promptTargetName = string.Empty;
+        _promptTargetIsDirectory = false;
+        _controlsDirty = true;
+        if (invalidate) {
+            _host?.Invalidate();
+        }
+    }
+
+    private void ScrollPreview(int deltaLines) {
+        int maxOffset = Math.Max(0, _previewLines.Count - _previewVisibleLines);
+        int next = Math.Clamp(_previewScrollOffset + deltaLines, 0, maxOffset);
+        if (next != _previewScrollOffset) {
+            _previewScrollOffset = next;
+            _host?.Invalidate();
+        }
+    }
+
+    private void SelectItemByName(string name) {
+        for (int index = 0; index < _items.Count; index++) {
+            if (string.Equals(_items[index].Name, name, StringComparison.OrdinalIgnoreCase)) {
+                _selectedIndex = index;
+                EnsureSelectionVisible();
+                return;
+            }
+        }
+    }
+
+    private static string CombineChildPath(string directoryPath, string childName) {
+        return EnsureTrailingSlash(directoryPath) + childName;
+    }
+
+    private static bool IsValidEntryName(string name) {
+        if (string.IsNullOrWhiteSpace(name) || name == "." || name == "..") {
+            return false;
+        }
+        for (int index = 0; index < name.Length; index++) {
+            char c = name[index];
+            if (c < ' ' || c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IsKnownTextExtension(string fileName) {
+        string ext = ExtractExtension(fileName);
+        if (ext.Length == 0) {
+            return false;
+        }
+        return ext.Equals(".txt", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".md", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".reg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".a", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".b", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".log", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".json", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".xml", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".ini", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".cfg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".conf", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".cs", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".ps1", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".sh", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".csv", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsBinaryNullByte(byte[] sample) {
+        for (int i = 0; i < sample.Length; i++) {
+            if (sample[i] == 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void ScrollBy(int deltaRows) {

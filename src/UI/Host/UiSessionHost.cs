@@ -36,6 +36,9 @@ public sealed class UiSessionHost : IUiSessionHost {
     private readonly IWindowManager? _windowManager;
     private readonly IAppRegistry? _appRegistry;
     private readonly Action? _onDisplayRefresh;
+    private readonly IRegistryService? _registryService;
+    private readonly IDisplayModeController? _displayModeController;
+    private readonly IBootEnvironmentService? _bootEnvironment;
 
     private IUiScreen? _activeScreen;
     private DesktopView? _desktopView;
@@ -58,7 +61,10 @@ public sealed class UiSessionHost : IUiSessionHost {
         IKernelLog? log = null,
         IWindowManager? windowManager = null,
         IAppRegistry? appRegistry = null,
-        Action? onDisplayRefresh = null
+        Action? onDisplayRefresh = null,
+        IRegistryService? registryService = null,
+        IDisplayModeController? displayModeController = null,
+        IBootEnvironmentService? bootEnvironment = null
     ) {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _inputService = inputService ?? throw new ArgumentNullException(nameof(inputService));
@@ -70,6 +76,9 @@ public sealed class UiSessionHost : IUiSessionHost {
         _windowManager = windowManager;
         _appRegistry = appRegistry;
         _onDisplayRefresh = onDisplayRefresh;
+        _registryService = registryService;
+        _displayModeController = displayModeController;
+        _bootEnvironment = bootEnvironment;
     }
 
     /* :: :: Constructor :: END :: */
@@ -79,6 +88,7 @@ public sealed class UiSessionHost : IUiSessionHost {
     public void StartSession() {
         _log?.Info("UiSessionHost", "Starting graphical UI session.");
         _compositor.BindDisplay();
+        SyncDisplayScaleFromRegistry();
         _inputService.ConfigureBounds(_compositor.Width, _compositor.Height);
         UpdateWindowWorkArea();
 
@@ -222,7 +232,7 @@ public sealed class UiSessionHost : IUiSessionHost {
 
         IUiScreen nextScreen;
         if (targetKind == ScreenKind.Desktop) {
-            DesktopView desktop = new(_sessionManager, _assetService, _log, _appRegistry, _windowManager, _timeService);
+            DesktopView desktop = new(_sessionManager, _assetService, _log, _appRegistry, _windowManager, _timeService, _bootEnvironment);
             _desktopView = desktop;
             nextScreen = desktop;
             UpdateWindowWorkArea();
@@ -259,6 +269,7 @@ public sealed class UiSessionHost : IUiSessionHost {
         if (_windowManager.ConsumeDisplayRefreshRequest()) {
             _onDisplayRefresh?.Invoke();
             _compositor.BindDisplay();
+            SyncDisplayScaleFromRegistry();
             _inputService.ConfigureBounds(_compositor.Width, _compositor.Height);
             UpdateWindowWorkArea();
             _desktopView.ReloadBackground(_compositor);
@@ -272,8 +283,19 @@ public sealed class UiSessionHost : IUiSessionHost {
         if (after.Count != beforeCount
             || afterMinimized != beforeMinimized
             || _windowManager.FocusedWindowId != beforeFocus) {
-            DesktopLayout layout = DesktopLayout.Create(_compositor.Width, _compositor.Height);
+            DesktopLayout layout = DesktopLayout.Create(_compositor.Width, _compositor.Height, _compositor.ScalePercent);
             _compositor.Invalidate(layout.TaskbarRect);
+        }
+    }
+
+    private void SyncDisplayScaleFromRegistry() {
+        if (_displayModeController is not null) {
+            DisplayInfo info = _displayModeController.GetDisplayInfo();
+            _compositor.SetDisplayPhysicalSize(info.Edid?.WidthCm, info.Edid?.HeightCm);
+        }
+        if (_registryService is not null) {
+            int savedScale = _registryService.GetInt(@"HKLM\System\Display\ScalePercent", 0);
+            _compositor.SetScaleOverride(savedScale > 0 ? savedScale : null);
         }
     }
 
@@ -292,7 +314,7 @@ public sealed class UiSessionHost : IUiSessionHost {
             return;
         }
 
-        DesktopLayout layout = DesktopLayout.Create(_compositor.Width, _compositor.Height);
+        DesktopLayout layout = DesktopLayout.Create(_compositor.Width, _compositor.Height, _compositor.ScalePercent);
         _windowManager.SetWorkArea(new UiRect(0, 0, _compositor.Width, layout.TaskbarRect.Y));
     }
 

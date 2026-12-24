@@ -46,6 +46,7 @@ public static class DiskFormatter {
             }
 
             Mbr.Create(disk);
+            EnsureNonZeroMbrSignature(disk);
         }
 
         ulong dataStart = FirstPartitionSector;
@@ -248,6 +249,7 @@ public static class DiskFormatter {
             Gpt.Create(disk);
         } else {
             Mbr.Create(disk);
+            EnsureNonZeroMbrSignature(disk);
         }
         disk.Flush();
         StorageManager.RescanPartitions(disk);
@@ -280,6 +282,35 @@ public static class DiskFormatter {
         }
 
         return Cosmos.Kernel.System.FileSystem.VfsManager.TryFormat(filesystem, partition, null);
+    }
+
+    private static void EnsureNonZeroMbrSignature(IBlockDevice disk) {
+        if (disk.BlockSize != 512 || disk.BlockCount == 0) {
+            return;
+        }
+
+        try {
+            byte[] mbr = new byte[512];
+            disk.ReadBlock(0, 1, mbr);
+            uint existing = (uint)(mbr[440] | (mbr[441] << 8) | (mbr[442] << 16) | (mbr[443] << 24));
+            if (existing != 0) {
+                return;
+            }
+
+            uint generated = (uint)((disk.BlockCount ^ (ulong)DateTime.UtcNow.Ticks ^ 0x59474744UL) & 0xFFFFFFFFUL);
+            if (generated == 0) {
+                generated = 0x59474744u;
+            }
+
+            mbr[440] = (byte)generated;
+            mbr[441] = (byte)(generated >> 8);
+            mbr[442] = (byte)(generated >> 16);
+            mbr[443] = (byte)(generated >> 24);
+            disk.WriteBlock(0, 1, mbr);
+            disk.Flush();
+        } catch (Exception) {
+            // Best-effort MBR signature seeding; volume identity still combines partition bounds and VBR serial.
+        }
     }
 
     private static Partition? FindPartition(IBlockDevice disk, ulong startSector, ulong sectorCount) {

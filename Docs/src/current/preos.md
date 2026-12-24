@@ -22,7 +22,7 @@ Because `Bootloader/limine.conf` sets `timeout: 0`, `src/PreOs/BootMenu/BootMenu
 ### Filesystem and System Commands
 
 - Navigation and files: `ls`/`dir`, `cd`, `pwd`, `cat`/`type`, `tree`, `mkdir`, `rm`/`del`, `rmdir`, `write`
-- Volumes and diagnostics: `drives`, `space [drive:]` (runs `DiskSpaceQuery` via `AlarmManager`, using `SystemVolumeService.TryReadFastFat32Space` O(1) FAT32 FSInfo reads before falling back to `VfsManager.TryStatFs`, only while `PreOsShell` is active), `diskmanager`, `display [current | list | set <index|WxH|auto>]`, `clear`/`cls`, `halt`/`shutdown`
+- Volumes and diagnostics: `drives`, `space [drive:]` (runs `DiskSpaceQuery` via `AlarmManager`, using `SystemVolumeService.TryReadFastFat32Space` O(1) FAT32 FSInfo reads before falling back to `VfsManager.TryStatFs`, only while `PreOsShell` is active), `diskmanager`, `display [current | list | set <index|WxH|auto> | scale <auto|100..200>]`, `clear`/`cls`, `halt`/`shutdown`
 
 `ListDirectory` inspects `FileInfo.Length` metadata directly rather than reading file contents into RAM.
 
@@ -35,9 +35,12 @@ When `Contracts.OS` services are wired, `PreOsShell` exposes OS management under
 - `os reg list [prefix] | get <key> | set <key> <type:value> | del <key>` — inspects and edits `OsRegistry` (`str`, `int`, `bool`).
 - `os user list | add <name> [password] | passwd <name> [newPassword] | del <name>` — manages local accounts via `IAccountService`.
 - `os wallpaper desktop|lock image <path> | color <#RRGGBB>` — configures Desktop and Lock Screen backgrounds.
-- `os display [current | list | set <index|WxH|auto>]` — inspects the active display driver (`IDisplayModes`), lists hardware modes, or selects and saves the preferred graphical OS resolution (`HKLM\System\Display\Width` / `Height`).
+- `os display [current | list | set <index|WxH|auto> | scale <auto|100..200>]` — inspects the active display driver (`IDisplayModes`), lists hardware modes, or selects and saves the preferred graphical OS resolution (`HKLM\System\Display\Width` / `Height`) and custom display scale (`HKLM\System\Display\ScalePercent`).
 - `os inspect <path>` — runs `IExecutableDispatcher` / `IExecutableFormatDetector` on a file and prints header and personality diagnostics.
 - `os klog [count]` — displays recent structured log entries from `IKernelLog`'s 512-entry ring buffer.
+- `os bootinfo` — reports `IBootEnvironmentService` Live vs. Installed boot mode, detected OS volume, Limine command line, and embedded backup asset count.
+- `os install [list | <drive:> [overwrite] | disk <index> FORMAT]` — lists eligible install volumes and raw physical disks or runs `IOsInstallerService` directly from the maintenance shell (`FORMAT` required to partition/format raw disks).
+- `os pwsh [command]` — enters an interactive [Yggdrasil PowerShell 7](./powershell.md) (`PS ...> `) session using `IPowerShellEngine` (type `exit` to return to `PreOsShell`), or executes a single PowerShell command/pipeline when given arguments.
 
 ## DiskManager CLI
 

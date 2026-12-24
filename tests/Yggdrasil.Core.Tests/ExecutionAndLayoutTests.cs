@@ -183,8 +183,9 @@ public sealed class ExecutionAndLayoutTests {
 
     [Theory]
     [InlineData(1280, 720, 100)]
-    [InlineData(1920, 1080, 150)]
-    [InlineData(2560, 1440, 200)]
+    [InlineData(1920, 1080, 100)]
+    [InlineData(2560, 1440, 125)]
+    [InlineData(3840, 2160, 175)]
     public void UiScaling_And_LockScreenLayout_ScaleProportionallyWithoutOverlap(
         int width,
         int height,
@@ -258,10 +259,30 @@ public sealed class ExecutionAndLayoutTests {
         Assert.Equal(LoginHitTarget.None, layout.HitTest(shutBtn.Right, shutBtn.Y, false, out _));
     }
 
+    [Fact]
+    public void UiScaling_SupportsEdidPpiAndCustomScaleOverrides() {
+        // 2560x1440 at 65x36 cm (~101 PPI) resolves to 100% Auto.
+        Assert.Equal(100, UiScaling.ComputeAutoScalePercent(2560, 1440, 65, 36));
+        // 3840x2160 at 60x34 cm (~162 PPI) resolves to 150% Auto.
+        Assert.Equal(150, UiScaling.ComputeAutoScalePercent(3840, 2160, 60, 34));
+        // Custom override takes precedence and clamps to [75..250].
+        Assert.Equal(125, UiScaling.ResolveScalePercent(2560, 1440, 125, 65, 36));
+        Assert.Equal(200, UiScaling.ResolveScalePercent(1920, 1080, 200));
+        Assert.Equal(250, UiScaling.ResolveScalePercent(1920, 1080, 400));
+
+        DesktopLayout desktop = DesktopLayout.Create(2560, 1440, scalePercentOverride: 150);
+        Assert.Equal(150, desktop.ScalePercent);
+        Assert.Equal(66, desktop.TaskbarHeight);
+        Assert.Equal(72, desktop.StartButtonWidth);
+
+        LockScreenLayout lockLayout = LockScreenLayout.Create(2560, 1440, scalePercentOverride: 150);
+        Assert.Equal(150, lockLayout.ScalePercent);
+    }
+
     [Theory]
-    [InlineData(1280, 720, 42, 48)]
-    [InlineData(1920, 1080, 63, 72)]
-    [InlineData(2560, 1440, 84, 96)]
+    [InlineData(1280, 720, 44, 48)]
+    [InlineData(1920, 1080, 44, 48)]
+    [InlineData(2560, 1440, 55, 60)]
     public void DesktopLayout_HitTesting_ValidatesScaledTaskbarStartMenuAndBoundaries(
         int width,
         int height,
@@ -305,12 +326,17 @@ public sealed class ExecutionAndLayoutTests {
         DateTime sampleMorning = new(2026, 12, 12, 9, 5, 0, DateTimeKind.Unspecified);
         DateTime sampleAfternoon = new(2026, 12, 12, 13, 45, 0, DateTimeKind.Unspecified);
         DateTime sampleMidnight = new(2026, 12, 12, 0, 0, 0, DateTimeKind.Unspecified);
+        DateTime sampleTray = new(2026, 12, 17, 13, 5, 9, DateTimeKind.Unspecified);
         Assert.Equal("9:05 AM", FallbackAssets.FormatTimeHm(sampleMorning));
         Assert.Equal("1:45 PM", FallbackAssets.FormatTimeHm(sampleAfternoon));
         Assert.Equal("12:00 AM", FallbackAssets.FormatTimeHm(sampleMidnight));
         Assert.Equal("09:05", FallbackAssets.FormatTimeHm(sampleMorning, use24Hour: true));
+        Assert.Equal("09:05:00 AM", FallbackAssets.FormatTimeHms(sampleMorning));
+        Assert.Equal("01:45:00 PM", FallbackAssets.FormatTimeHms(sampleAfternoon));
+        Assert.Equal("12:00:00 AM", FallbackAssets.FormatTimeHms(sampleMidnight));
+        Assert.Equal("13:05:09", FallbackAssets.FormatTimeHms(sampleTray, use24Hour: true));
         Assert.Equal("Saturday, December 12", FallbackAssets.FormatLockDate(sampleMorning));
-        Assert.Equal("2026-12-12", FallbackAssets.FormatTrayDate(sampleMorning));
+        Assert.Equal("17/12/2026", FallbackAssets.FormatTrayDate(sampleTray));
     }
 
     [Theory]
@@ -420,7 +446,9 @@ public sealed class ExecutionAndLayoutTests {
 
         public void WriteAllBytes(string path, byte[] bytes) => Files[path] = bytes;
         public void CopyFile(string sourcePath, string destinationPath, bool overwrite = false) => Files[destinationPath] = ReadAllBytes(sourcePath);
+        public void MoveFile(string sourcePath, string destinationPath, bool overwrite = false) { Files[destinationPath] = ReadAllBytes(sourcePath); Files.Remove(sourcePath); }
         public void DeleteFile(string path) => Files.Remove(path);
+        public void DeleteDirectory(string path, bool recursive = false) { }
         public string[] GetFiles(string path, string searchPattern = "*") => Array.Empty<string>();
         public string[] GetDirectories(string path, string searchPattern = "*") => Array.Empty<string>();
     }

@@ -19,6 +19,9 @@ public static class OsRegistryKeys {
     public const string LockBackgroundMode = @"HKLM\System\LockScreen\BackgroundMode";
     public const string LockBackgroundColor = @"HKLM\System\LockScreen\BackgroundColor";
     public const string LockWallpaperPath = @"HKLM\System\LockScreen\WallpaperPath";
+    public const string DisplayWidth = @"HKLM\System\Display\Width";
+    public const string DisplayHeight = @"HKLM\System\Display\Height";
+    public const string DisplayScalePercent = @"HKLM\System\Display\ScalePercent";
 }
 
 public sealed class OsRegistryService : IRegistryService {

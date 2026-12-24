@@ -82,7 +82,7 @@ public sealed class LockScreenView : IUiScreen {
             _dateText = FallbackAssets.FormatLockDate(localNow);
 
             if (_compositor is not null) {
-                LockScreenLayout layout = LockScreenLayout.Create(_compositor.Width, _compositor.Height);
+                LockScreenLayout layout = LockScreenLayout.Create(_compositor.Width, _compositor.Height, _compositor.ScalePercent);
                 _compositor.Invalidate(layout.ClockAreaRect);
             }
         }
@@ -91,7 +91,7 @@ public sealed class LockScreenView : IUiScreen {
     }
 
     public void Render(ICompositor compositor) {
-        LockScreenLayout layout = LockScreenLayout.Create(compositor.Width, compositor.Height);
+        LockScreenLayout layout = LockScreenLayout.Create(compositor.Width, compositor.Height, compositor.ScalePercent);
         int shadowOffset = Math.Max(2, UiScaling.Scale(2, layout.ScalePercent));
 
         if (_fullRedrawNeeded) {

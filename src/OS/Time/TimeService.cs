@@ -88,7 +88,7 @@ public sealed class TimeService : ITimeService {
         }
         string meridiem = localTime.Hour >= 12 ? "PM" : "AM";
         return includeSeconds
-            ? $"{hour12}:{localTime.Minute:D2}:{localTime.Second:D2} {meridiem}"
+            ? $"{hour12:D2}:{localTime.Minute:D2}:{localTime.Second:D2} {meridiem}"
             : $"{hour12}:{localTime.Minute:D2} {meridiem}";
     }
 

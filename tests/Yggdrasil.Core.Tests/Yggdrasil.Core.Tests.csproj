@@ -28,11 +28,15 @@
         <Compile Include="..\..\src\OS\Time\TimeService.cs" Link="Linked\OS\Time\TimeService.cs" />
         <Compile Include="..\..\src\OS\Execution\BinaryHeaderDetector.cs" Link="Linked\OS\Execution\BinaryHeaderDetector.cs" />
         <Compile Include="..\..\src\OS\Execution\OsPersonalities.cs" Link="Linked\OS\Execution\OsPersonalities.cs" />
+        <Compile Include="..\..\src\OS\Assets\AssetSeederService.cs" Link="Linked\OS\Assets\AssetSeederService.cs" />
+        <Compile Include="..\..\src\OS\Assets\EmbeddedLiveAssetProvider.cs" Link="Linked\OS\Assets\EmbeddedLiveAssetProvider.cs" />
+        <Compile Include="..\..\src\OS\Session\BootEnvironmentService.cs" Link="Linked\OS\Session\BootEnvironmentService.cs" />
+        <Compile Include="..\..\src\OS\Installer\OsInstallerService.cs" Link="Linked\OS\Installer\OsInstallerService.cs" />
+        <Compile Include="..\..\src\OS\PowerShell\**\*.cs" Link="Linked\OS\PowerShell\%(RecursiveDir)%(Filename)%(Extension)" />
         <Compile Include="..\..\src\UI\Core\LayoutPrimitives.cs" Link="Linked\UI\Core\LayoutPrimitives.cs" />
         <Compile Include="..\..\src\UI\Core\FallbackAssets.cs" Link="Linked\UI\Core\FallbackAssets.cs" />
         <Compile Include="..\..\src\UI\WindowManager\**\*.cs" Link="Linked\UI\WindowManager\%(RecursiveDir)%(Filename)%(Extension)" />
-        <Compile Include="..\..\src\Apps\Settings\**\*.cs" Link="Linked\Apps\Settings\%(RecursiveDir)%(Filename)%(Extension)" />
-        <Compile Include="..\..\src\Apps\FileExplorer\**\*.cs" Link="Linked\Apps\FileExplorer\%(RecursiveDir)%(Filename)%(Extension)" />
+        <Compile Include="..\..\src\Apps\**\*.cs" Link="Linked\Apps\%(RecursiveDir)%(Filename)%(Extension)" />
     </ItemGroup>
 
 </Project>

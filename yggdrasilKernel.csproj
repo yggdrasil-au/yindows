@@ -13,6 +13,13 @@
         <Compile Include="src\**\*.cs" />
     </ItemGroup>
 
+    <!-- Embed staged Windows/Yindows live backup assets inside the kernel ISO/ELF -->
+    <ItemGroup Condition="Exists('Build\LiveAssets\.yggdrasil-seed-manifest.txt')">
+        <EmbeddedResource Include="Build\LiveAssets\**\*">
+            <LogicalName>Yggdrasil.LiveAssets.$([System.String]::Copy('%(RecursiveDir)%(Filename)%(Extension)').Replace('Build\LiveAssets\', '').Replace('\', '/'))</LogicalName>
+        </EmbeddedResource>
+    </ItemGroup>
+
     <!-- Core kernel and System packages -->
     <ItemGroup>
         <PackageReference Include="Cosmos.Kernel" Version="3.0.101" />

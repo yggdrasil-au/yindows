@@ -55,6 +55,8 @@ public interface IAppDescriptor {
     int DefaultHeight { get; }
     int MinWidth { get; }
     int MinHeight { get; }
+    bool ShowInStartMenu => true;
+    bool ShowOnDesktop => false;
     IWindowClient CreateClient();
 }
 

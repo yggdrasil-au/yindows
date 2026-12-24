@@ -28,6 +28,7 @@ public sealed class BootCoordinator {
     private const string HaltedScreenMessage = "It is now safe to turn off your computer.";
     private const string DisplayWidthRegistryKey = @"HKLM\System\Display\Width";
     private const string DisplayHeightRegistryKey = @"HKLM\System\Display\Height";
+    private const string DisplayScaleRegistryKey = @"HKLM\System\Display\ScalePercent";
 
     private readonly KernelServices _services;
     private readonly Action _stopKernel;
@@ -60,12 +61,17 @@ public sealed class BootCoordinator {
 
         YVolumeManager.InitializeStorage();
         _services.AssetSeeder.SeedMissingAssets();
+        _services.BootEnvironment.Refresh();
         _services.Registry.Load();
         int savedDisplayWidth = _services.Registry.GetInt(DisplayWidthRegistryKey, 0);
         int savedDisplayHeight = _services.Registry.GetInt(DisplayHeightRegistryKey, 0);
         if (savedDisplayWidth > 0 && savedDisplayHeight > 0) {
             _services.DisplayMode.ConfigurePreferredResolution(savedDisplayWidth, savedDisplayHeight);
         }
+        int savedDisplayScale = _services.Registry.GetInt(DisplayScaleRegistryKey, 0);
+        _services.Compositor.SetScaleOverride(savedDisplayScale > 0 ? savedDisplayScale : null);
+        DisplayInfo displayInfo = _services.DisplayMode.GetDisplayInfo();
+        _services.Compositor.SetDisplayPhysicalSize(displayInfo.Edid?.WidthCm, displayInfo.Edid?.HeightCm);
 
         _services.Time.InitializeFromRegistry();
         _services.Accounts.Load();

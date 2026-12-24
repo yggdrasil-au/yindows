@@ -7,16 +7,67 @@ namespace yggdrasilKernel.UI.Core;
 public static class UiScaling {
     public const int BaselineWidth = 1280;
     public const int BaselineHeight = 720;
-    public const int MinScalePercent = 85;
+    public const int MinScalePercent = 75;
     public const int MaxScalePercent = 250;
-    public const int MinCrispFontPx = 14;
+    public const int MinCrispFontPx = 11;
 
-    public static int ComputeScalePercent(int screenWidth, int screenHeight) {
+    public static readonly int[] ScalePresets = { 100, 125, 150, 175, 200 };
+
+    public static int ComputeAutoScalePercent(
+        int screenWidth,
+        int screenHeight,
+        int? physicalWidthCm = null,
+        int? physicalHeightCm = null
+    ) {
         int safeWidth = Math.Max(320, screenWidth);
         int safeHeight = Math.Max(240, screenHeight);
-        int scaleX = (safeWidth * 100) / BaselineWidth;
-        int scaleY = (safeHeight * 100) / BaselineHeight;
-        return Math.Clamp(Math.Min(scaleX, scaleY), MinScalePercent, MaxScalePercent);
+
+        if (physicalWidthCm is > 0 && physicalHeightCm is > 0) {
+            double ppiX = (safeWidth * 2.54) / physicalWidthCm.Value;
+            double ppiY = (safeHeight * 2.54) / physicalHeightCm.Value;
+            double ppi = (ppiX + ppiY) * 0.5;
+            if (ppi < 108.0) {
+                return 100;
+            }
+            if (ppi < 132.0) {
+                return 125;
+            }
+            if (ppi < 168.0) {
+                return 150;
+            }
+            if (ppi < 210.0) {
+                return 175;
+            }
+            return 200;
+        }
+
+        if (safeWidth <= 1920 && safeHeight <= 1200) {
+            return 100;
+        }
+        if (safeWidth <= 2560 && safeHeight <= 1600) {
+            return 125;
+        }
+        if (safeWidth <= 3200 && safeHeight <= 2000) {
+            return 150;
+        }
+        return 175;
+    }
+
+    public static int ComputeScalePercent(int screenWidth, int screenHeight) {
+        return ComputeAutoScalePercent(screenWidth, screenHeight);
+    }
+
+    public static int ResolveScalePercent(
+        int screenWidth,
+        int screenHeight,
+        int? customScalePercent,
+        int? physicalWidthCm = null,
+        int? physicalHeightCm = null
+    ) {
+        if (customScalePercent is > 0) {
+            return Math.Clamp(customScalePercent.Value, MinScalePercent, MaxScalePercent);
+        }
+        return ComputeAutoScalePercent(screenWidth, screenHeight, physicalWidthCm, physicalHeightCm);
     }
 
     public static int Scale(int basePx, int scalePercent) {
@@ -41,10 +92,12 @@ public readonly record struct LockScreenLayout(
 ) {
     /* :: :: Factory :: START :: */
 
-    public static LockScreenLayout Create(int screenWidth, int screenHeight) {
+    public static LockScreenLayout Create(int screenWidth, int screenHeight, int? scalePercentOverride = null) {
         int safeWidth = Math.Max(320, screenWidth);
         int safeHeight = Math.Max(240, screenHeight);
-        int scale = UiScaling.ComputeScalePercent(safeWidth, safeHeight);
+        int scale = scalePercentOverride is > 0
+            ? Math.Clamp(scalePercentOverride.Value, UiScaling.MinScalePercent, UiScaling.MaxScalePercent)
+            : UiScaling.ComputeScalePercent(safeWidth, safeHeight);
 
         int horizontalMargin = Math.Min(UiScaling.Scale(56, scale), safeWidth / 12);
         int bottomMargin = UiScaling.Scale(48, scale);
@@ -54,8 +107,8 @@ public readonly record struct LockScreenLayout(
         int dateFontSize = UiScaling.ScaleFont(26, scale);
         int hintFontSize = UiScaling.ScaleFont(15, scale);
 
-        int clockHeight = UiScaling.Scale(96, scale);
-        int dateHeight = UiScaling.Scale(40, scale);
+        int clockHeight = UiScaling.Scale(104, scale);
+        int dateHeight = UiScaling.Scale(44, scale);
         int hintHeight = UiScaling.Scale(26, scale);
         int contentWidth = Math.Max(200, safeWidth - horizontalMargin * 2);
 
@@ -64,8 +117,8 @@ public readonly record struct LockScreenLayout(
         int clockY = Math.Max(16, dateY - elementGap - clockHeight);
 
         UiRect screenBounds = new(0, 0, safeWidth, safeHeight);
-        UiRect clockRect = new(horizontalMargin, clockY, Math.Min(UiScaling.Scale(560, scale), contentWidth), clockHeight);
-        UiRect dateRect = new(horizontalMargin, dateY, Math.Min(UiScaling.Scale(680, scale), contentWidth), dateHeight);
+        UiRect clockRect = new(horizontalMargin, clockY, Math.Min(UiScaling.Scale(640, scale), contentWidth), clockHeight);
+        UiRect dateRect = new(horizontalMargin, dateY, Math.Min(UiScaling.Scale(760, scale), contentWidth), dateHeight);
         UiRect hintRect = new(horizontalMargin, hintY, Math.Min(UiScaling.Scale(560, scale), contentWidth), hintHeight);
         UiRect clockAreaRect = new(
             horizontalMargin,
@@ -191,10 +244,12 @@ public sealed class LoginScreenLayout {
     // //
     /* :: :: Factory & Hit Testing :: START :: */
 
-    public static LoginScreenLayout Create(int screenWidth, int screenHeight, int accountCount) {
+    public static LoginScreenLayout Create(int screenWidth, int screenHeight, int accountCount, int? scalePercentOverride = null) {
         int safeWidth = Math.Max(640, screenWidth);
         int safeHeight = Math.Max(480, screenHeight);
-        int scale = UiScaling.ComputeScalePercent(safeWidth, safeHeight);
+        int scale = scalePercentOverride is > 0
+            ? Math.Clamp(scalePercentOverride.Value, UiScaling.MinScalePercent, UiScaling.MaxScalePercent)
+            : UiScaling.ComputeScalePercent(safeWidth, safeHeight);
         int visibleCount = Math.Clamp(accountCount, 1, MaxVisibleAccounts);
 
         int edgeMargin = UiScaling.Scale(36, scale);
@@ -448,15 +503,17 @@ public sealed class DesktopLayout {
     // //
     /* :: :: Factory & Hit Testing :: START :: */
 
-    public static DesktopLayout Create(int screenWidth, int screenHeight) {
+    public static DesktopLayout Create(int screenWidth, int screenHeight, int? scalePercentOverride = null) {
         int safeWidth = Math.Max(640, screenWidth);
         int safeHeight = Math.Max(480, screenHeight);
-        int scale = UiScaling.ComputeScalePercent(safeWidth, safeHeight);
+        int scale = scalePercentOverride is > 0
+            ? Math.Clamp(scalePercentOverride.Value, UiScaling.MinScalePercent, UiScaling.MaxScalePercent)
+            : UiScaling.ComputeScalePercent(safeWidth, safeHeight);
 
-        int taskbarHeight = UiScaling.Scale(42, scale);
+        int taskbarHeight = UiScaling.Scale(44, scale);
         int startButtonWidth = UiScaling.Scale(48, scale);
         int startLogoSize = UiScaling.Scale(20, scale);
-        int trayWidth = UiScaling.Scale(148, scale);
+        int trayWidth = UiScaling.Scale(156, scale);
         int trayRightMargin = UiScaling.Scale(14, scale);
         int startMenuWidth = UiScaling.Scale(460, scale);
         int startMenuHeight = UiScaling.Scale(350, scale);
@@ -517,8 +574,8 @@ public sealed class DesktopLayout {
             taskbarHeight,
             startButtonWidth,
             startLogoSize,
-            UiScaling.ScaleFont(15, scale),
-            UiScaling.ScaleFont(13, scale),
+            UiScaling.ScaleFont(12, scale),
+            UiScaling.ScaleFont(11, scale),
             UiScaling.ScaleFont(15, scale),
             UiScaling.ScaleFont(16, scale),
             trayRightMargin,

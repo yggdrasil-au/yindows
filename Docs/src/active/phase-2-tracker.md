@@ -1,7 +1,7 @@
 # Phase 2 Milestone Tracker
 
-* **Status:** Completed / Phase 2 Wave 2
-* **Scope:** Modular Window Manager (drag + edge resize + DPI rescale), EDID Display Telemetry, Isolated Settings, and Isolated File Explorer
+* **Status:** Completed / Phase 2 Wave 3
+* **Scope:** Modular Window Manager, `Settings`, `File Explorer` (actions & preview), `System Monitor`, and `Graphical Terminal`
 * **Reference Spec:** [Phase 2 Formal Design Specification](../specs/egm/phase-2/design-spec.md)
 
 Phase 2 builds overlapping, focusable windows and the first contract-isolated built-in application (`src/Apps/Settings/`) on top of Phase 1's 5-layer architecture and shared compositor.
@@ -29,7 +29,16 @@ Phase 2 builds overlapping, focusable windows and the first contract-isolated bu
 | **Isolated `File Explorer`** | Contracts-only `src/Apps/FileExplorer/` with dark Fluent UI (`This PC` drive cards, `Locations` sidebar, Back/Forward/Up/Reload, Address Bar, Sort, List/Grid views, `IExecutableDispatcher` inspection) | Verified (`dotnet test` + interactive QEMU) |
 | **O(1) Drive-Space & Caching** | `Fat32SpaceParser` (2-sector FAT32 BPB/FSInfo read), `SystemVolumeService` RAM cache (`TryGetCachedDriveSpace` / `RequestDriveSpaceScan`) + `AlarmManager` fallback, and fast `DiskSpaceQuery` (`df`/`space`) | Verified in File Explorer (`dotnet test` + interactive QEMU); PreOS `df` updated & ready |
 
-## Verification Criteria (Phase 2 Wave 2)
+## Phase 2 Wave 3 Milestones (Core Shell Apps)
+
+| Area | Key Deliverables | Verification State |
+| --- | --- | --- |
+| **`IFileSystemService` Move & Folder Delete** | Added `MoveFile` and `DeleteDirectory` contracts backed by `YFile.Move` and `YDirectory.Delete` | Verified (`dotnet test` + `cosmos build`) |
+| **`File Explorer` Actions & Preview** | Added inline **New Dir**, **Rename** (files), and **Delete** prompt bar with read-only drive protection, pane clipping, and built-in scrollable **Text File Preview** (`<= 64 KiB`) alongside `IExecutableDispatcher` binary inspection | Verified (`Phase2Wave3AppsTests`) |
+| **`System Monitor` App** | Added Contracts-only `src/Apps/SystemMonitor/` (`Overview`, `Windows` focus/min/close, `Storage` cached volume bars, and filtered `Kernel Log` viewer) registered in `KernelServices` | Verified (`VerifyArchitecture.ps1` + `Phase2Wave3AppsTests`) |
+| **`Graphical Terminal` -> `PowerShell`** | Added Contracts-only `src/Apps/Terminal/` (`PowerShell`) powered by the new shared [Yggdrasil PowerShell 7 Engine](../current/powershell.md) (`src/OS/PowerShell/`), plus PreOS `os pwsh` mode | Verified (`VerifyArchitecture.ps1` + `PowerShellEngineTests` + `Phase2Wave3AppsTests`) |
+
+## Verification Criteria (Phase 2 Wave 3)
 
 1. **Architecture & Tests**: `.\tools\VerifyArchitecture.ps1` (`51` files, `0` violations), `dotnet test .\tests\Yggdrasil.Core.Tests\Yggdrasil.Core.Tests.csproj` (`61/61` passed), `cosmos build` (`output-x64\yggdrasilKernel.iso`).
 2. **Documentation Hygiene**: Zero broken links and zero orphan `.md` files in `Docs/src/SUMMARY.md`.

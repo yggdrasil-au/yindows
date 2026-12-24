@@ -65,6 +65,19 @@ public static class FallbackAssets {
         return $"{hour12}:{localTime.Minute:D2} {meridiem}";
     }
 
+    public static string FormatTimeHms(DateTime localTime, bool use24Hour = false) {
+        if (use24Hour) {
+            return $"{localTime.Hour:D2}:{localTime.Minute:D2}:{localTime.Second:D2}";
+        }
+
+        int hour12 = localTime.Hour % 12;
+        if (hour12 == 0) {
+            hour12 = 12;
+        }
+        string meridiem = localTime.Hour >= 12 ? "PM" : "AM";
+        return $"{hour12:D2}:{localTime.Minute:D2}:{localTime.Second:D2} {meridiem}";
+    }
+
     public static string FormatLockDate(DateTime localTime) {
         int dayOfWeek = (int)localTime.DayOfWeek;
         string weekday = dayOfWeek >= 0 && dayOfWeek < WeekdayNames.Length
@@ -80,7 +93,7 @@ public static class FallbackAssets {
     }
 
     public static string FormatTrayDate(DateTime localTime) {
-        return $"{localTime.Year:D4}-{localTime.Month:D2}-{localTime.Day:D2}";
+        return $"{localTime.Day:D2}/{localTime.Month:D2}/{localTime.Year:D4}";
     }
 
     /* :: :: Invariant Calendar Strings :: END :: */

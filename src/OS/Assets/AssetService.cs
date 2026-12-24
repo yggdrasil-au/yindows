@@ -24,6 +24,7 @@ public sealed class AssetService : IAssetService {
     private readonly ISystemVolumeService _volumeService;
     private readonly IFileSystemService _fileSystem;
     private readonly IKernelLog? _log;
+    private readonly ILiveAssetProvider? _liveAssets;
 
     private AssetLoadResult? _cachedFont;
     private AssetLoadResult? _cachedCursor;
@@ -39,12 +40,14 @@ public sealed class AssetService : IAssetService {
         IRegistryService registry,
         ISystemVolumeService volumeService,
         IFileSystemService fileSystem,
-        IKernelLog? log = null
+        IKernelLog? log = null,
+        ILiveAssetProvider? liveAssets = null
     ) {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _volumeService = volumeService ?? throw new ArgumentNullException(nameof(volumeService));
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         _log = log;
+        _liveAssets = liveAssets;
     }
 
     /* :: :: Constructors :: END :: */
@@ -130,11 +133,19 @@ public sealed class AssetService : IAssetService {
 
         string fontPath = ResolveSystemAssetPath(OsPaths.FontPath);
         if (!_volumeService.HasSystemVolume) {
+            if (TryLoadLiveFont(out AssetLoadResult liveNoVol)) {
+                _cachedFont = liveNoVol;
+                return liveNoVol;
+            }
             return Fallback(UiAssetKind.Font, fontPath, "No system volume mounted; using built-in fallback font.");
         }
 
         try {
             if (!_fileSystem.FileExists(fontPath)) {
+                if (TryLoadLiveFont(out AssetLoadResult liveMissing)) {
+                    _cachedFont = liveMissing;
+                    return liveMissing;
+                }
                 _log?.Info(LogSource, $"Font '{fontPath}' not found; using fallback font.");
                 _cachedFont = Fallback(UiAssetKind.Font, fontPath, "Font file not found on disk.");
                 return _cachedFont;
@@ -144,6 +155,10 @@ public sealed class AssetService : IAssetService {
             if (length <= 0 || length > MaxAssetFileBytes) {
                 string msg = $"Font '{fontPath}' size ({length} bytes) exceeds limits (1..{MaxAssetFileBytes}).";
                 _log?.Warning(LogSource, msg);
+                if (TryLoadLiveFont(out AssetLoadResult liveSize)) {
+                    _cachedFont = liveSize;
+                    return liveSize;
+                }
                 return Fallback(UiAssetKind.Font, fontPath, msg);
             }
 
@@ -151,6 +166,10 @@ public sealed class AssetService : IAssetService {
             if (bytes.Length < 12 || bytes.Length > MaxAssetFileBytes) {
                 string msg = $"Font '{fontPath}' payload length ({bytes.Length} bytes) is invalid.";
                 _log?.Warning(LogSource, msg);
+                if (TryLoadLiveFont(out AssetLoadResult liveLen)) {
+                    _cachedFont = liveLen;
+                    return liveLen;
+                }
                 return Fallback(UiAssetKind.Font, fontPath, msg);
             }
 
@@ -168,9 +187,15 @@ public sealed class AssetService : IAssetService {
             return _cachedFont;
         } catch (IOException exception) {
             _log?.Warning(LogSource, $"I/O error loading font '{fontPath}': {exception.Message}");
+            if (TryLoadLiveFont(out AssetLoadResult liveIo)) {
+                return liveIo;
+            }
             return Fallback(UiAssetKind.Font, fontPath, exception.Message);
         } catch (UnauthorizedAccessException exception) {
             _log?.Warning(LogSource, $"Access denied loading font '{fontPath}': {exception.Message}");
+            if (TryLoadLiveFont(out AssetLoadResult liveAccess)) {
+                return liveAccess;
+            }
             return Fallback(UiAssetKind.Font, fontPath, exception.Message);
         }
     }
@@ -181,7 +206,7 @@ public sealed class AssetService : IAssetService {
         }
 
         AssetLoadResult result = LoadPngAsset(UiAssetKind.Cursor, ResolveSystemAssetPath(OsPaths.CursorPath));
-        if (_volumeService.HasSystemVolume) {
+        if (_volumeService.HasSystemVolume || result.LoadedFromDisk) {
             _cachedCursor = result;
         }
         return result;
@@ -193,7 +218,7 @@ public sealed class AssetService : IAssetService {
         }
 
         AssetLoadResult result = LoadPngAsset(UiAssetKind.StartLogo, ResolveSystemAssetPath(OsPaths.StartLogoPath));
-        if (_volumeService.HasSystemVolume) {
+        if (_volumeService.HasSystemVolume || result.LoadedFromDisk) {
             _cachedStartLogo = result;
         }
         return result;
@@ -217,7 +242,7 @@ public sealed class AssetService : IAssetService {
         }
 
         AssetLoadResult result = LoadPngAsset(kind, resolvedPath);
-        if (_volumeService.HasSystemVolume && result.LoadedFromDisk) {
+        if (result.LoadedFromDisk) {
             if (kind == UiAssetKind.LockWallpaper) {
                 _cachedLockWallpaperPath = resolvedPath;
                 _cachedLockWallpaper = result;
@@ -233,13 +258,66 @@ public sealed class AssetService : IAssetService {
     // //
     /* :: :: Helpers :: START :: */
 
+    private bool TryLoadLiveFont(out AssetLoadResult result) {
+        string relPath = ExtractRelativeAssetPath(OsPaths.FontPath);
+        if (_liveAssets is not null && _liveAssets.TryReadAsset(relPath, out byte[] bytes) && bytes.Length >= 12) {
+            string liveUri = $"live://{relPath.Replace('\\', '/')}";
+            _log?.Info(LogSource, $"Loaded font '{liveUri}' from Live ISO backup ({bytes.Length} bytes).");
+            result = new AssetLoadResult(
+                UiAssetKind.Font,
+                true,
+                liveUri,
+                bytes,
+                0,
+                0,
+                null,
+                "Loaded TrueType font from Live ISO backup."
+            );
+            return true;
+        }
+
+        result = Fallback(UiAssetKind.Font, OsPaths.FontPath, "Live backup font unavailable.");
+        return false;
+    }
+
+    private bool TryLoadLivePng(UiAssetKind kind, string diskPath, out AssetLoadResult result) {
+        string relPath = ExtractRelativeAssetPath(diskPath);
+        if (_liveAssets is not null && relPath.Length > 0 && _liveAssets.TryReadAsset(relPath, out byte[] liveBytes)) {
+            string liveUri = $"live://{relPath.Replace('\\', '/')}";
+            if (TryDecodePngPayload(kind, liveUri, liveBytes, out result)) {
+                return true;
+            }
+        }
+
+        result = Fallback(kind, diskPath, "Live backup image unavailable.");
+        return false;
+    }
+
+    private static string ExtractRelativeAssetPath(string path) {
+        if (string.IsNullOrWhiteSpace(path)) {
+            return string.Empty;
+        }
+        string trimmed = path.Trim().Replace('/', '\\');
+        int colonIdx = trimmed.IndexOf(':');
+        if (colonIdx >= 0 && colonIdx + 1 < trimmed.Length) {
+            trimmed = trimmed.Substring(colonIdx + 1);
+        }
+        return trimmed.TrimStart('\\');
+    }
+
     private AssetLoadResult LoadPngAsset(UiAssetKind kind, string path) {
         if (!_volumeService.HasSystemVolume) {
+            if (TryLoadLivePng(kind, path, out AssetLoadResult liveNoVol)) {
+                return liveNoVol;
+            }
             return Fallback(kind, path, "No system volume mounted; using fallback visual.");
         }
 
         try {
             if (!_fileSystem.FileExists(path)) {
+                if (TryLoadLivePng(kind, path, out AssetLoadResult liveMissing)) {
+                    return liveMissing;
+                }
                 _log?.Info(LogSource, $"Asset '{path}' ({kind}) not found; using fallback visual.");
                 return Fallback(kind, path, "Asset file not found on disk.");
             }
@@ -248,22 +326,44 @@ public sealed class AssetService : IAssetService {
             if (length < PngHeaderLength || length > MaxAssetFileBytes) {
                 string msg = $"Asset '{path}' size ({length} bytes) outside allowed range ({PngHeaderLength}..{MaxAssetFileBytes}).";
                 _log?.Warning(LogSource, msg);
-                return Fallback(kind, path, msg);
+                return TryLoadLivePng(kind, path, out AssetLoadResult liveSize) ? liveSize : Fallback(kind, path, msg);
             }
 
             byte[] header = _fileSystem.ReadHeaderBytes(path, PngHeaderLength);
-            if (!TryValidatePngHeader(header, out int headerWidth, out int headerHeight, out string headerError)) {
+            if (!TryValidatePngHeader(header, out _, out _, out string headerError)) {
                 _log?.Warning(LogSource, $"Rejected PNG '{path}': {headerError}");
-                return Fallback(kind, path, headerError);
+                return TryLoadLivePng(kind, path, out AssetLoadResult liveHeader) ? liveHeader : Fallback(kind, path, headerError);
             }
 
             byte[] bytes = _fileSystem.ReadAllBytes(path);
-            if (bytes.Length < PngHeaderLength || bytes.Length > MaxAssetFileBytes) {
-                string msg = $"Asset '{path}' byte length ({bytes.Length}) exceeds safety limit.";
-                _log?.Warning(LogSource, msg);
-                return Fallback(kind, path, msg);
+            if (TryDecodePngPayload(kind, path, bytes, out AssetLoadResult diskResult)) {
+                return diskResult;
             }
+            return TryLoadLivePng(kind, path, out AssetLoadResult liveDecode) ? liveDecode : diskResult;
+        } catch (IOException exception) {
+            _log?.Warning(LogSource, $"I/O error loading PNG '{path}': {exception.Message}");
+            return TryLoadLivePng(kind, path, out AssetLoadResult liveIo) ? liveIo : Fallback(kind, path, exception.Message);
+        } catch (UnauthorizedAccessException exception) {
+            _log?.Warning(LogSource, $"Access denied loading PNG '{path}': {exception.Message}");
+            return TryLoadLivePng(kind, path, out AssetLoadResult liveAccess) ? liveAccess : Fallback(kind, path, exception.Message);
+        }
+    }
 
+    private bool TryDecodePngPayload(UiAssetKind kind, string sourcePath, byte[] bytes, out AssetLoadResult result) {
+        if (bytes.Length < PngHeaderLength || bytes.Length > MaxAssetFileBytes) {
+            string msg = $"Asset '{sourcePath}' byte length ({bytes.Length}) exceeds safety limit.";
+            _log?.Warning(LogSource, msg);
+            result = Fallback(kind, sourcePath, msg);
+            return false;
+        }
+
+        if (!TryValidatePngHeader(bytes, out int headerWidth, out int headerHeight, out string headerError)) {
+            _log?.Warning(LogSource, $"Rejected PNG '{sourcePath}': {headerError}");
+            result = Fallback(kind, sourcePath, headerError);
+            return false;
+        }
+
+        try {
             Png decoded = new(bytes);
             if (decoded.Width <= 0
                 || decoded.Height <= 0
@@ -271,46 +371,47 @@ public sealed class AssetService : IAssetService {
                 || decoded.Height > MaxImageHeight
                 || decoded.RawData is null
                 || decoded.RawData.Length != decoded.Width * decoded.Height) {
-                string msg = $"Decoded PNG '{path}' dimensions ({decoded.Width}x{decoded.Height}) or buffer invalid.";
+                string msg = $"Decoded PNG '{sourcePath}' dimensions ({decoded.Width}x{decoded.Height}) or buffer invalid.";
                 _log?.Warning(LogSource, msg);
-                return Fallback(kind, path, msg);
+                result = Fallback(kind, sourcePath, msg);
+                return false;
             }
 
             _log?.Info(
                 LogSource,
-                $"Loaded PNG '{path}' ({kind}, {decoded.Width}x{decoded.Height}, header={headerWidth}x{headerHeight})."
+                $"Loaded PNG '{sourcePath}' ({kind}, {decoded.Width}x{decoded.Height}, header={headerWidth}x{headerHeight})."
             );
-            return new AssetLoadResult(
+            result = new AssetLoadResult(
                 kind,
                 true,
-                path,
+                sourcePath,
                 bytes,
                 decoded.Width,
                 decoded.Height,
                 decoded.RawData,
-                "Loaded PNG from disk."
+                "Loaded PNG."
             );
-        } catch (IOException exception) {
-            _log?.Warning(LogSource, $"I/O error loading PNG '{path}': {exception.Message}");
-            return Fallback(kind, path, exception.Message);
-        } catch (UnauthorizedAccessException exception) {
-            _log?.Warning(LogSource, $"Access denied loading PNG '{path}': {exception.Message}");
-            return Fallback(kind, path, exception.Message);
+            return true;
         } catch (ArgumentException exception) {
-            _log?.Warning(LogSource, $"Invalid PNG data in '{path}': {exception.Message}");
-            return Fallback(kind, path, exception.Message);
+            _log?.Warning(LogSource, $"Invalid PNG data in '{sourcePath}': {exception.Message}");
+            result = Fallback(kind, sourcePath, exception.Message);
+            return false;
         } catch (InvalidDataException exception) {
-            _log?.Warning(LogSource, $"Corrupt PNG stream in '{path}': {exception.Message}");
-            return Fallback(kind, path, exception.Message);
+            _log?.Warning(LogSource, $"Corrupt PNG stream in '{sourcePath}': {exception.Message}");
+            result = Fallback(kind, sourcePath, exception.Message);
+            return false;
         } catch (InvalidOperationException exception) {
-            _log?.Warning(LogSource, $"PNG decode failed for '{path}': {exception.Message}");
-            return Fallback(kind, path, exception.Message);
+            _log?.Warning(LogSource, $"PNG decode failed for '{sourcePath}': {exception.Message}");
+            result = Fallback(kind, sourcePath, exception.Message);
+            return false;
         } catch (NotSupportedException exception) {
-            _log?.Warning(LogSource, $"Unsupported PNG encoding in '{path}': {exception.Message}");
-            return Fallback(kind, path, exception.Message);
+            _log?.Warning(LogSource, $"Unsupported PNG encoding in '{sourcePath}': {exception.Message}");
+            result = Fallback(kind, sourcePath, exception.Message);
+            return false;
         } catch (IndexOutOfRangeException exception) {
-            _log?.Warning(LogSource, $"Truncated PNG structure in '{path}': {exception.Message}");
-            return Fallback(kind, path, exception.Message);
+            _log?.Warning(LogSource, $"Truncated PNG structure in '{sourcePath}': {exception.Message}");
+            result = Fallback(kind, sourcePath, exception.Message);
+            return false;
         }
     }
 

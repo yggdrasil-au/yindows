@@ -165,3 +165,29 @@ public sealed record AssetSeedSummary(
 public interface IAssetSeederService {
     AssetSeedSummary SeedMissingAssets();
 }
+
+public enum OsBootMode {
+    Installed,
+    LiveWithExistingInstall,
+    LiveVolatile,
+}
+
+public sealed record BootEnvironmentInfo(
+    OsBootMode Mode,
+    bool IsLiveBootMedia,
+    bool HasInstalledOsOnDisk,
+    string? InstalledSystemDriveRoot,
+    string KernelCmdline,
+    int EmbeddedAssetCount
+);
+
+public interface IBootEnvironmentService {
+    BootEnvironmentInfo GetInfo();
+    void Refresh();
+}
+
+public interface ILiveAssetProvider {
+    bool HasEmbeddedAssets { get; }
+    IReadOnlyList<string> GetAvailableRelativePaths();
+    bool TryReadAsset(string relativePath, out byte[] bytes);
+}

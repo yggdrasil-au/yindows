@@ -430,7 +430,14 @@ public sealed class RegistryAndCryptoTests {
             Files[destinationPath] = ReadAllBytes(sourcePath);
         }
 
+        public void MoveFile(string sourcePath, string destinationPath, bool overwrite = false) {
+            CopyFile(sourcePath, destinationPath, overwrite);
+            Files.Remove(sourcePath);
+        }
+
         public void DeleteFile(string path) => Files.Remove(path);
+
+        public void DeleteDirectory(string path, bool recursive = false) => Directories.Remove(path);
 
         public string[] GetFiles(string path, string searchPattern = "*") => Array.Empty<string>();
 

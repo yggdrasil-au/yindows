@@ -69,7 +69,25 @@ public interface IFileSystemService {
     byte[] ReadHeaderBytes(string path, int maxBytes);
     void WriteAllBytes(string path, byte[] bytes);
     void CopyFile(string sourcePath, string destinationPath, bool overwrite = false);
+    void MoveFile(string sourcePath, string destinationPath, bool overwrite = false);
     void DeleteFile(string path);
+    void DeleteDirectory(string path, bool recursive = false);
     string[] GetFiles(string path, string searchPattern = "*");
     string[] GetDirectories(string path, string searchPattern = "*");
+}
+
+public sealed record PhysicalDiskInfo(
+    int DiskIndex,
+    string DeviceName,
+    ulong BlockCount,
+    uint BlockSize,
+    ulong TotalBytes,
+    int PartitionCount,
+    bool IsRemovable,
+    string[] MountedDriveLetters,
+    bool HasYindowsInstall);
+
+public interface IDiskManagementService {
+    PhysicalDiskInfo[] GetPhysicalDisks();
+    bool PrepareAndFormatDisk(int diskIndex, out string? assignedDriveLetter, out string message);
 }

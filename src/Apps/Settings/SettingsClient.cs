@@ -21,6 +21,7 @@ public sealed class SettingsClient : IWindowClient {
 
     private const string DisplayWidthRegistryKey = @"HKLM\System\Display\Width";
     private const string DisplayHeightRegistryKey = @"HKLM\System\Display\Height";
+    private const string DisplayScaleRegistryKey = @"HKLM\System\Display\ScalePercent";
     private const string DefaultDesktopWallpaperPath = @"C:\Windows\Web\Wallpaper\Windows\img0.png";
     private const string DefaultLockWallpaperPath = @"C:\Windows\Web\Screen\img100.png";
     private const int ItemsPerPage = 6;
@@ -28,6 +29,8 @@ public sealed class SettingsClient : IWindowClient {
     private const int AccountsPerPage = 3;
     private const int MaxAccountInputLength = 32;
     private const int StatusTimeoutSeconds = 5;
+
+    private static readonly int?[] ScaleOptions = { null, 100, 125, 150, 175, 200 };
 
     private const uint SidebarSurfaceArgb = 0xFF252528u;
     private const uint ContentSurfaceArgb = 0xFF1E1E20u;
@@ -62,6 +65,7 @@ public sealed class SettingsClient : IWindowClient {
     private enum ActionKind {
         None,
         NavPage,
+        SelectDisplayScale,
         SelectResolution,
         DisplayPrevPage,
         DisplayNextPage,
@@ -114,6 +118,8 @@ public sealed class SettingsClient : IWindowClient {
     private readonly List<UiActionButton> _buttons = new();
 
     private IWindowHost? _host;
+    private ICompositor? _lastCompositor;
+    private bool _needsCompositorLayout = true;
     private UiRect _clientBounds;
     private int _lastScalePercent = 100;
 
@@ -128,6 +134,8 @@ public sealed class SettingsClient : IWindowClient {
     private int _selectedResolutionIndex;
     private int _displayPageIndex;
     private int _displayVisibleCount = DisplayItemsPerPage;
+    private int _displayScaleSectionY;
+    private int _displayModesSectionY;
 
     private bool _personalizationTargetLock;
 
@@ -258,9 +266,10 @@ public sealed class SettingsClient : IWindowClient {
     }
 
     public void Render(ICompositor compositor, UiRect clientBounds, bool isFocused) {
+        _lastCompositor = compositor;
         bool boundsChanged = _clientBounds != clientBounds;
         _clientBounds = clientBounds;
-        if (boundsChanged || _lastScalePercent != compositor.ScalePercent || _buttons.Count == 0) {
+        if (boundsChanged || _needsCompositorLayout || _lastScalePercent != compositor.ScalePercent || _buttons.Count == 0) {
             _lastScalePercent = compositor.ScalePercent;
             RebuildButtons(compositor);
         }
@@ -296,6 +305,38 @@ public sealed class SettingsClient : IWindowClient {
         SyncSelectionState();
         RebuildButtons();
         _host?.Invalidate();
+    }
+
+    public int? GetConfiguredDisplayScale() {
+        int saved = _registry.GetInt(DisplayScaleRegistryKey, 0);
+        return saved > 0 ? Math.Clamp(saved, 75, 250) : null;
+    }
+
+    public bool ApplyDisplayScale(int? scalePercent) {
+        if (!scalePercent.HasValue || scalePercent.Value <= 0) {
+            _registry.DeleteKey(DisplayScaleRegistryKey);
+            bool savedAuto = _registry.Save();
+            SetStatus(
+                savedAuto && !_registry.IsVolatileFallback
+                    ? "Display scale set to Auto and saved."
+                    : "Display scale set to Auto in volatile memory.",
+                StatusSuccessArgb
+            );
+            _host?.RequestDisplayRefresh();
+            return true;
+        }
+
+        int clamped = Math.Clamp(scalePercent.Value, 75, 250);
+        _registry.SetInt(DisplayScaleRegistryKey, clamped);
+        bool saved = _registry.Save();
+        SetStatus(
+            saved && !_registry.IsVolatileFallback
+                ? $"Display scale set to {clamped}% and saved."
+                : $"Display scale set to {clamped}% in volatile memory.",
+            StatusSuccessArgb
+        );
+        _host?.RequestDisplayRefresh();
+        return true;
     }
 
     public bool ApplyResolutionByIndex(int index) {
@@ -651,15 +692,16 @@ public sealed class SettingsClient : IWindowClient {
     }
 
     private void RenderDisplayPage(ICompositor compositor, UiRect contentRect) {
-        int pad = compositor.Scale(20);
+        int pad = Math.Min(compositor.Scale(18), Math.Max(4, contentRect.Width / 10));
         int textMaxW = Math.Max(20, contentRect.Width - pad * 2);
         int titleFont = compositor.ScaleFont(20);
         int bodyFont = compositor.ScaleFont(13);
-        int lineH = compositor.MeasureTextHeight(bodyFont) + compositor.Scale(4);
+        int bodyH = compositor.MeasureTextHeight(bodyFont);
+        int lineH = bodyH + compositor.Scale(4);
 
         int y = contentRect.Y + pad;
-        compositor.DrawText("Display", contentRect.X + pad, y, titleFont, TextPrimaryArgb);
-        y += compositor.MeasureTextHeight(titleFont) + compositor.Scale(8);
+        compositor.DrawText(ClipText(compositor, "Display", titleFont, textMaxW), contentRect.X + pad, y, titleFont, TextPrimaryArgb);
+        y += compositor.MeasureTextHeight(titleFont) + compositor.Scale(6);
 
         DisplayInfo info = _displayMode.GetDisplayInfo();
         string busText = string.IsNullOrWhiteSpace(info.NodePath) ? (info.IsFirmware ? "firmware" : "pci") : info.NodePath;
@@ -676,8 +718,10 @@ public sealed class SettingsClient : IWindowClient {
         string aspect = FormatAspectRatio(info.Width, info.Height);
         string colorText = string.IsNullOrWhiteSpace(info.ColorFormat) ? $"{info.BitsPerPixel}-bit" : info.ColorFormat;
         string hzText = info.RefreshRateHz > 0 ? $"{info.RefreshRateHz} Hz" : "Auto";
+        int? configuredScale = GetConfiguredDisplayScale();
+        string scaleModeText = configuredScale.HasValue ? $"{compositor.ScalePercent}% (Custom)" : $"{compositor.ScalePercent}% (Auto)";
         compositor.DrawText(
-            ClipText(compositor, $"Active: {info.Width}x{info.Height} ({aspect})   {colorText}   Scale: {compositor.ScalePercent}%   Refresh: {hzText}", bodyFont, textMaxW),
+            ClipText(compositor, $"Active: {info.Width}x{info.Height} ({aspect})   {colorText}   Scale: {scaleModeText}   Refresh: {hzText}", bodyFont, textMaxW),
             contentRect.X + pad,
             y,
             bodyFont,
@@ -685,14 +729,18 @@ public sealed class SettingsClient : IWindowClient {
         );
         y += lineH;
 
-        string fbSizeText = info.FramebufferSizeBytes > 0
-            ? $"{(info.FramebufferSizeBytes / (1024.0 * 1024.0)):0.1} MiB"
-            : "n/a";
+        string fbSizeText;
+        if (info.FramebufferSizeBytes > 0) {
+            ulong fbTenths = (info.FramebufferSizeBytes * 10UL + 524288UL) / 1048576UL;
+            fbSizeText = $"{FormatTenths(fbTenths)} MiB";
+        } else {
+            fbSizeText = "n/a";
+        }
         string savedText = info.PreferredWidth.HasValue && info.PreferredHeight.HasValue
             ? $"{info.PreferredWidth.Value}x{info.PreferredHeight.Value}"
             : "Auto";
         compositor.DrawText(
-            ClipText(compositor, $"Framebuffer: {info.PitchBytes} B/row ({fbSizeText})   Modes: {Math.Max(1, info.AvailableModeCount)}   Saved: {savedText}", bodyFont, textMaxW),
+            ClipText(compositor, $"Framebuffer: {info.PitchBytes} B/row ({fbSizeText})   Modes: {Math.Max(1, info.AvailableModeCount)}   Resolution: {savedText}", bodyFont, textMaxW),
             contentRect.X + pad,
             y,
             bodyFont,
@@ -709,7 +757,8 @@ public sealed class SettingsClient : IWindowClient {
             string sizePart = string.Empty;
             if (edid.WidthCm > 0 && edid.HeightCm > 0) {
                 double diagIn = Math.Sqrt(edid.WidthCm * edid.WidthCm + edid.HeightCm * edid.HeightCm) / 2.54;
-                sizePart = $"   Physical: {edid.WidthCm}x{edid.HeightCm} cm (~{diagIn:0.0}\")";
+                ulong diagTenths = (ulong)Math.Round(diagIn * 10.0);
+                sizePart = $"   Physical: {edid.WidthCm}x{edid.HeightCm} cm (~{FormatTenths(diagTenths)}\")";
             }
             compositor.DrawText(
                 ClipText(compositor, $"EDID {edid.VersionMajor}.{edid.VersionMinor}: {name} [{edid.ManufacturerId}]{nativePart}{sizePart}", bodyFont, textMaxW),
@@ -736,12 +785,34 @@ public sealed class SettingsClient : IWindowClient {
             );
         }
 
+        compositor.DrawText(
+            ClipText(compositor, "Scale and layout", bodyFont, textMaxW),
+            contentRect.X + pad,
+            _displayScaleSectionY,
+            bodyFont,
+            TextPrimaryArgb
+        );
+        compositor.DrawText(
+            ClipText(compositor, "Display resolution", bodyFont, textMaxW),
+            contentRect.X + pad,
+            _displayModesSectionY,
+            bodyFont,
+            TextPrimaryArgb
+        );
+
+        int scaleFont = compositor.ScaleFont(13);
         int listFont = compositor.ScaleFont(14);
         IReadOnlyList<DisplayResolution> modes = _displayMode.GetAvailableResolutions();
         for (int index = 0; index < _buttons.Count; index++) {
             UiActionButton btn = _buttons[index];
             bool isHovered = _hoveredButtonIndex == index;
-            if (btn.Kind == ActionKind.SelectResolution && btn.Index < modes.Count) {
+            if (btn.Kind == ActionKind.SelectDisplayScale && btn.Index >= 0 && btn.Index < ScaleOptions.Length) {
+                int? option = ScaleOptions[btn.Index];
+                bool isSelected = (!option.HasValue && !configuredScale.HasValue)
+                    || (option.HasValue && configuredScale == option.Value);
+                string label = option.HasValue ? $"{option.Value}%" : "Auto";
+                DrawActionButton(compositor, btn.Rect, label, scaleFont, isHovered, isSelected);
+            } else if (btn.Kind == ActionKind.SelectResolution && btn.Index < modes.Count) {
                 DisplayResolution mode = modes[btn.Index];
                 bool isSelected = btn.Index == _selectedResolutionIndex;
                 bool isCurrent = mode.Width == info.Width && mode.Height == info.Height;
@@ -763,6 +834,10 @@ public sealed class SettingsClient : IWindowClient {
                 DrawActionButton(compositor, btn.Rect, "Reset Auto", listFont, isHovered, false);
             }
         }
+    }
+
+    private static string FormatTenths(ulong valueTimesTen) {
+        return $"{(valueTimesTen / 10).ToString(CultureInfo.InvariantCulture)}.{(valueTimesTen % 10).ToString(CultureInfo.InvariantCulture)}";
     }
 
     private static string FormatAspectRatio(int width, int height) {
@@ -1035,11 +1110,12 @@ public sealed class SettingsClient : IWindowClient {
             : (isHovered ? ItemHoverArgb : ItemSurfaceArgb);
         compositor.FillRect(rect, fill);
         compositor.DrawRectOutline(rect, isPrimary ? AccentHoverArgb : BorderArgb, 1);
-        int maxW = Math.Max(12, rect.Width - 8);
+        int padX = Math.Max(4, compositor.Scale(6));
+        int maxW = Math.Max(12, rect.Width - padX * 2);
         string clipped = ClipText(compositor, label, fontSize, maxW);
         int textW = compositor.MeasureTextWidth(clipped, fontSize);
         int textH = compositor.MeasureTextHeight(fontSize);
-        int textX = rect.X + Math.Max(4, (rect.Width - textW) / 2);
+        int textX = rect.X + Math.Max(padX, (rect.Width - textW) / 2);
         int textY = rect.Y + Math.Max(0, (rect.Height - textH) / 2);
         compositor.DrawText(clipped, textX, textY, fontSize, TextPrimaryArgb);
     }
@@ -1147,13 +1223,17 @@ public sealed class SettingsClient : IWindowClient {
     }
 
     private void RebuildButtons(ICompositor? compositor = null) {
+        ICompositor? activeCompositor = compositor ?? _lastCompositor;
+        _needsCompositorLayout = activeCompositor is null;
         _buttons.Clear();
         if (_clientBounds.Width <= 0 || _clientBounds.Height <= 0) {
             return;
         }
 
-        int scale = compositor?.ScalePercent ?? _lastScalePercent;
+        int scale = activeCompositor?.ScalePercent ?? _lastScalePercent;
         int s(int px) => Math.Max(1, (px * scale + 50) / 100);
+        int sf(int basePx) => Math.Max(11, s(basePx));
+        int measureH(int basePx) => activeCompositor?.MeasureTextHeight(activeCompositor.ScaleFont(basePx)) ?? sf(basePx);
 
         int sidebarWidth = Math.Min(s(200), _clientBounds.Width / 2);
         int navPad = s(10);
@@ -1169,22 +1249,45 @@ public sealed class SettingsClient : IWindowClient {
         }
 
         UiRect content = new(_clientBounds.X + sidebarWidth, _clientBounds.Y, Math.Max(1, _clientBounds.Width - sidebarWidth), _clientBounds.Height);
-        int pad = Math.Min(s(20), Math.Max(4, content.Width / 10));
+        int pad = Math.Min(s(18), Math.Max(4, content.Width / 10));
         int contentW = Math.Max(40, content.Width - pad * 2);
-        int statusReserve = s(34);
+        int statusReserve = s(32);
         int usableBottom = Math.Max(content.Y + s(60), content.Bottom - statusReserve);
         int gap = s(8);
 
         switch (_activePage) {
             case SettingsPage.Display: {
-                IReadOnlyList<DisplayResolution> modes = _displayMode.GetAvailableResolutions();
-                int rowY = content.Y + s(156);
-                int rowH = s(32);
-                int rowGap = s(6);
-                int btnH = s(32);
-                int btnY = Math.Min(usableBottom - btnH, Math.Max(rowY + rowH + s(6), usableBottom - btnH - s(6)));
+                int titleH = measureH(20);
+                int bodyH = measureH(13);
+                int lineH = bodyH + s(4);
+                int telemetryBottom = content.Y + pad + titleH + s(6) + lineH * 4;
 
-                _displayVisibleCount = Math.Clamp((btnY - s(6) - rowY) / (rowH + rowGap), 1, DisplayItemsPerPage);
+                _displayScaleSectionY = telemetryBottom + s(6);
+                int scaleRowY = _displayScaleSectionY + bodyH + s(4);
+                int scaleBtnH = s(28);
+                int scaleGap = s(6);
+                int colCount = ScaleOptions.Length;
+                int scaleAvailW = Math.Max(colCount, contentW - scaleGap * (colCount - 1));
+                int scaleX = content.X + pad;
+                int scaleRemW = scaleAvailW;
+                for (int i = 0; i < colCount; i++) {
+                    int w = i == colCount - 1
+                        ? Math.Max(16, content.X + pad + contentW - scaleX)
+                        : Math.Max(16, scaleRemW / (colCount - i));
+                    scaleRemW -= w;
+                    _buttons.Add(new UiActionButton(new UiRect(scaleX, scaleRowY, w, scaleBtnH), ActionKind.SelectDisplayScale, i));
+                    scaleX += w + scaleGap;
+                }
+
+                _displayModesSectionY = scaleRowY + scaleBtnH + s(8);
+                int rowY = _displayModesSectionY + bodyH + s(4);
+                int rowH = s(30);
+                int rowGap = s(5);
+                int btnH = s(30);
+                int btnY = Math.Min(usableBottom - btnH, Math.Max(rowY + rowH + s(4), usableBottom - btnH - s(4)));
+
+                IReadOnlyList<DisplayResolution> modes = _displayMode.GetAvailableResolutions();
+                _displayVisibleCount = Math.Clamp((btnY - s(4) - rowY) / (rowH + rowGap), 1, DisplayItemsPerPage);
                 int maxPage = modes.Count > 0 ? (modes.Count - 1) / _displayVisibleCount : 0;
                 if (_displayPageIndex > maxPage) {
                     _displayPageIndex = maxPage;
@@ -1212,12 +1315,15 @@ public sealed class SettingsClient : IWindowClient {
                 break;
             }
             case SettingsPage.Personalization: {
-                int tabY = content.Y + s(82);
+                int pPad = Math.Min(s(20), Math.Max(4, content.Width / 10));
+                int pTitleH = measureH(20);
+                int pBodyH = measureH(14);
+                int tabY = content.Y + pPad + pTitleH + s(10) + pBodyH + s(10);
                 int tabH = s(32);
                 AddResponsiveRow(
-                    content.X + pad,
+                    content.X + pPad,
                     tabY,
-                    contentW,
+                    Math.Max(40, content.Width - pPad * 2),
                     tabH,
                     gap,
                     new[] {
@@ -1227,17 +1333,18 @@ public sealed class SettingsClient : IWindowClient {
                     }
                 );
 
-                int swatchY = tabY + tabH + s(48);
+                int swatchY = tabY + tabH + s(42);
                 int cols = 4;
                 int swatchGap = s(8);
-                int swatchW = Math.Max(s(36), (contentW - swatchGap * (cols - 1)) / cols);
+                int pContentW = Math.Max(40, content.Width - pPad * 2);
+                int swatchW = Math.Max(s(36), (pContentW - swatchGap * (cols - 1)) / cols);
                 int availH = usableBottom - s(8) - swatchY;
                 int swatchH = Math.Clamp((availH - swatchGap) / 2, s(28), s(64));
                 for (int i = 0; i < ColorSwatches.Length; i++) {
                     int row = i / cols;
                     int col = i % cols;
                     _buttons.Add(new UiActionButton(
-                        new UiRect(content.X + pad + col * (swatchW + swatchGap), swatchY + row * (swatchH + swatchGap), swatchW, swatchH),
+                        new UiRect(content.X + pPad + col * (swatchW + swatchGap), swatchY + row * (swatchH + swatchGap), swatchW, swatchH),
                         ActionKind.PersonalizationSwatch,
                         i
                     ));
@@ -1245,14 +1352,20 @@ public sealed class SettingsClient : IWindowClient {
                 break;
             }
             case SettingsPage.TimeAndLanguage: {
+                int tPad = Math.Min(s(20), Math.Max(4, content.Width / 10));
+                int tContentW = Math.Max(40, content.Width - tPad * 2);
+                int tTitleH = measureH(20);
+                int tBodyH = measureH(14);
+                int tLineH = tBodyH + s(6);
                 int fmtW = s(84);
                 int fmtGap = s(6);
                 int fmtH = s(28);
-                int fmtTotalW = Math.Min(contentW, fmtW * 2 + fmtGap);
-                int fmtStartX = contentW >= s(350)
-                    ? content.Right - pad - fmtTotalW
-                    : content.X + pad;
-                int fmtY = contentW >= s(350) ? content.Y + pad : content.Y + pad + s(28);
+                int fmtTotalW = Math.Min(tContentW, fmtW * 2 + fmtGap);
+                bool wideTime = tContentW >= s(350);
+                int fmtStartX = wideTime
+                    ? content.Right - tPad - fmtTotalW
+                    : content.X + tPad;
+                int fmtY = wideTime ? content.Y + tPad : content.Y + tPad + tTitleH + s(4);
                 AddResponsiveRow(
                     fmtStartX,
                     fmtY,
@@ -1266,7 +1379,8 @@ public sealed class SettingsClient : IWindowClient {
                 );
 
                 IReadOnlyList<TimeZoneSummary> zones = _time.GetAvailableTimeZones();
-                int rowY = contentW >= s(350) ? content.Y + s(112) : content.Y + s(126);
+                int headerBottom = content.Y + tPad + tTitleH + s(10) + tLineH * 2 + s(6);
+                int rowY = wideTime ? headerBottom : Math.Max(headerBottom, fmtY + fmtH + s(8));
                 int rowH = s(32);
                 int rowGap = s(5);
                 int btnH = s(32);
@@ -1280,13 +1394,13 @@ public sealed class SettingsClient : IWindowClient {
 
                 int start = _timeZonePageIndex * _timeVisibleCount;
                 for (int i = 0; i < _timeVisibleCount && start + i < zones.Count; i++) {
-                    _buttons.Add(new UiActionButton(new UiRect(content.X + pad, rowY + i * (rowH + rowGap), contentW, rowH), ActionKind.SelectTimeZone, start + i));
+                    _buttons.Add(new UiActionButton(new UiRect(content.X + tPad, rowY + i * (rowH + rowGap), tContentW, rowH), ActionKind.SelectTimeZone, start + i));
                 }
 
                 AddResponsiveRow(
-                    content.X + pad,
+                    content.X + tPad,
                     btnY,
-                    contentW,
+                    tContentW,
                     btnH,
                     gap,
                     new[] {
@@ -1299,8 +1413,12 @@ public sealed class SettingsClient : IWindowClient {
                 break;
             }
             case SettingsPage.Accounts: {
+                int aPad = Math.Min(s(20), Math.Max(4, content.Width / 10));
+                int aContentW = Math.Max(40, content.Width - aPad * 2);
+                int aTitleH = measureH(20);
+                int aBodyH = measureH(14);
                 IReadOnlyList<UserAccount> list = _accounts.ListAccounts();
-                int rowY = content.Y + s(82);
+                int rowY = content.Y + aPad + aTitleH + s(8) + aBodyH + s(8);
                 int rowH = s(30);
                 int rowGap = s(5);
 
@@ -1320,14 +1438,14 @@ public sealed class SettingsClient : IWindowClient {
 
                 int start = _accountPageIndex * _accountsVisibleCount;
                 for (int i = 0; i < _accountsVisibleCount && start + i < list.Count; i++) {
-                    _buttons.Add(new UiActionButton(new UiRect(content.X + pad, rowY + i * (rowH + rowGap), contentW, rowH), ActionKind.SelectAccount, start + i));
+                    _buttons.Add(new UiActionButton(new UiRect(content.X + aPad, rowY + i * (rowH + rowGap), aContentW, rowH), ActionKind.SelectAccount, start + i));
                 }
 
                 int pagerY = Math.Min(usableBottom - footerH, rowY + _accountsVisibleCount * (rowH + rowGap) + s(4));
                 AddResponsiveRow(
-                    content.X + pad,
+                    content.X + aPad,
                     pagerY,
-                    contentW,
+                    aContentW,
                     pagerH,
                     gap,
                     new[] {
@@ -1340,14 +1458,14 @@ public sealed class SettingsClient : IWindowClient {
                 );
 
                 int inputY = pagerY + pagerH + vGap;
-                int halfW = Math.Max(40, (contentW - gap) / 2);
-                int rightHalfW = Math.Max(40, contentW - halfW - gap);
-                _buttons.Add(new UiActionButton(new UiRect(content.X + pad, inputY, halfW, inputH), ActionKind.FocusUsernameBox, 0));
-                _buttons.Add(new UiActionButton(new UiRect(content.X + pad + halfW + gap, inputY, rightHalfW, inputH), ActionKind.FocusPasswordBox, 0));
+                int halfW = Math.Max(40, (aContentW - gap) / 2);
+                int rightHalfW = Math.Max(40, aContentW - halfW - gap);
+                _buttons.Add(new UiActionButton(new UiRect(content.X + aPad, inputY, halfW, inputH), ActionKind.FocusUsernameBox, 0));
+                _buttons.Add(new UiActionButton(new UiRect(content.X + aPad + halfW + gap, inputY, rightHalfW, inputH), ActionKind.FocusPasswordBox, 0));
 
                 int optY = inputY + inputH + vGap;
-                _buttons.Add(new UiActionButton(new UiRect(content.X + pad, optY, halfW, optH), ActionKind.ToggleNewUserRole, 0));
-                _buttons.Add(new UiActionButton(new UiRect(content.X + pad + halfW + gap, optY, rightHalfW, optH), ActionKind.ToggleNewUserInteractive, 0));
+                _buttons.Add(new UiActionButton(new UiRect(content.X + aPad, optY, halfW, optH), ActionKind.ToggleNewUserRole, 0));
+                _buttons.Add(new UiActionButton(new UiRect(content.X + aPad + halfW + gap, optY, rightHalfW, optH), ActionKind.ToggleNewUserInteractive, 0));
 
                 int actionY = optY + optH + vGap;
                 UserAccount? activeUser = _sessionManager.ActiveAccount;
@@ -1364,7 +1482,7 @@ public sealed class SettingsClient : IWindowClient {
                         (ActionKind.SetAccountPassword, s(132)),
                         (ActionKind.DeleteAccount, s(132)),
                     };
-                AddResponsiveRow(content.X + pad, actionY, contentW, actBtnH, gap, actionItems);
+                AddResponsiveRow(content.X + aPad, actionY, aContentW, actBtnH, gap, actionItems);
                 break;
             }
         }
@@ -1383,6 +1501,11 @@ public sealed class SettingsClient : IWindowClient {
         switch (button.Kind) {
             case ActionKind.NavPage:
                 SelectPage((SettingsPage)button.Index);
+                break;
+            case ActionKind.SelectDisplayScale:
+                if (button.Index >= 0 && button.Index < ScaleOptions.Length) {
+                    ApplyDisplayScale(ScaleOptions[button.Index]);
+                }
                 break;
             case ActionKind.SelectResolution:
                 _selectedResolutionIndex = button.Index;

@@ -264,6 +264,35 @@ public sealed class Phase2WindowAndSettingsTests {
         Assert.Contains("firmware", client.StatusMessage, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void SettingsClient_AppliesAndPersistsCustomDisplayScale_AndResetsToAuto() {
+        FakeDisplayController firmwareDisplay = new(supportsSwitching: false);
+        FakeRegistryService registry = new();
+        FakeAssetService assets = new();
+        ITimeService time = new FakeTimeService();
+        FakeAccountService accounts = new();
+        FakeSessionManager session = new(accounts.ActiveSystem);
+
+        SettingsClient client = new(firmwareDisplay, registry, assets, time, accounts, session);
+        FakeWindowHost host = new();
+        client.OnOpen(host, new UiRect(0, 0, 880, 560));
+        Assert.Null(client.GetConfiguredDisplayScale());
+
+        // Custom display scale applies live even on firmware-managed adapters (e.g., QEMU VGA).
+        Assert.True(client.ApplyDisplayScale(125));
+        Assert.Equal(125, client.GetConfiguredDisplayScale());
+        Assert.Equal(125, registry.GetInt(@"HKLM\System\Display\ScalePercent", 0));
+        Assert.Equal(1, host.DisplayRefreshCount);
+        Assert.Contains("125%", client.StatusMessage, StringComparison.OrdinalIgnoreCase);
+
+        // Resetting back to Auto clears the registry key and triggers a live refresh.
+        Assert.True(client.ApplyDisplayScale(null));
+        Assert.Null(client.GetConfiguredDisplayScale());
+        Assert.False(registry.TryGetEntry(@"HKLM\System\Display\ScalePercent", out _));
+        Assert.Equal(2, host.DisplayRefreshCount);
+        Assert.Contains("Auto", client.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
     /* :: :: Settings App Tests :: END :: */
     // //
     /* :: :: EDID, Resize & FileExplorer Tests :: START :: */
@@ -660,10 +689,13 @@ public sealed class Phase2WindowAndSettingsTests {
         public bool IsDirty => true;
         public UiRect DirtyBounds { get; private set; }
         public bool HasTrueTypeFont => true;
-        public int ScalePercent => yggdrasilKernel.UI.Core.UiScaling.ComputeScalePercent(Width, Height);
+        public int? CustomScalePercent { get; private set; }
+        public int ScalePercent => yggdrasilKernel.UI.Core.UiScaling.ResolveScalePercent(Width, Height, CustomScalePercent);
         public UiRect? ActiveClipRect { get; private set; }
         public int ClipRectSetCount { get; private set; }
 
+        public void SetScaleOverride(int? scalePercent) => CustomScalePercent = scalePercent;
+        public void SetDisplayPhysicalSize(int? widthCm, int? heightCm) { }
         public int Scale(int logicalPx) => yggdrasilKernel.UI.Core.UiScaling.Scale(logicalPx, ScalePercent);
         public int ScaleFont(int logicalPx) => yggdrasilKernel.UI.Core.UiScaling.ScaleFont(logicalPx, ScalePercent);
         public void SetClipRect(UiRect? clipRect) {
@@ -987,7 +1019,10 @@ public sealed class Phase2WindowAndSettingsTests {
         public bool IsDirty => true;
         public UiRect DirtyBounds => new(0, 0, Width, Height);
         public bool HasTrueTypeFont => true;
-        public int ScalePercent => yggdrasilKernel.UI.Core.UiScaling.ComputeScalePercent(Width, Height);
+        public int? CustomScalePercent { get; private set; }
+        public int ScalePercent => yggdrasilKernel.UI.Core.UiScaling.ResolveScalePercent(Width, Height, CustomScalePercent);
+        public void SetScaleOverride(int? scalePercent) => CustomScalePercent = scalePercent;
+        public void SetDisplayPhysicalSize(int? widthCm, int? heightCm) { }
         public int Scale(int logicalPx) => yggdrasilKernel.UI.Core.UiScaling.Scale(logicalPx, ScalePercent);
         public int ScaleFont(int logicalPx) => yggdrasilKernel.UI.Core.UiScaling.ScaleFont(logicalPx, ScalePercent);
         public void SetClipRect(UiRect? clipRect) { }
@@ -1071,7 +1106,9 @@ public sealed class Phase2WindowAndSettingsTests {
         public byte[] ReadHeaderBytes(string path, int maxBytes) => ReadAllBytes(path);
         public void WriteAllBytes(string path, byte[] bytes) => _files[path] = bytes;
         public void CopyFile(string sourcePath, string destinationPath, bool overwrite = false) { }
+        public void MoveFile(string sourcePath, string destinationPath, bool overwrite = false) { }
         public void DeleteFile(string path) => _files.Remove(path);
+        public void DeleteDirectory(string path, bool recursive = false) { }
 
         public string[] GetDirectories(string path, string searchPattern = "*") {
             return path.Equals(@"C:\", StringComparison.OrdinalIgnoreCase) ? new[] { @"C:\Windows" } : Array.Empty<string>();

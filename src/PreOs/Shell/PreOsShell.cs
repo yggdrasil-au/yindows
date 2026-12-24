@@ -17,6 +17,7 @@ public sealed class PreOsShell : IPreOsHost {
     private const string LockScreenRegistryPrefix = @"HKLM\System\LockScreen";
     private const string DisplayWidthRegistryKey = @"HKLM\System\Display\Width";
     private const string DisplayHeightRegistryKey = @"HKLM\System\Display\Height";
+    private const string DisplayScaleRegistryKey = @"HKLM\System\Display\ScalePercent";
     private const int DefaultKlogCount = 32;
     private const int MaxKlogCount = 512;
 
@@ -28,10 +29,15 @@ public sealed class PreOsShell : IPreOsHost {
     private readonly IFileSystemService _fileSystem;
     private readonly PreOsConsoleLogSink? _consoleLogSink;
     private readonly IDisplayModeController? _displayMode;
+    private readonly IPowerShellEngine? _powerShellEngine;
+    private readonly IBootEnvironmentService? _bootEnvironment;
+    private readonly IOsInstallerService? _installerService;
 
     private bool _isActive;
     private bool _isDiskManagerMode;
     private bool _isOsMenuMode;
+    private bool _isPowerShellMode;
+    private IPowerShellSession? _powerShellSession;
 
     /* :: :: Constructors :: START :: */
 
@@ -43,7 +49,10 @@ public sealed class PreOsShell : IPreOsHost {
         IExecutableDispatcher? executableDispatcher = null,
         IFileSystemService? fileSystemService = null,
         PreOsConsoleLogSink? consoleLogSink = null,
-        IDisplayModeController? displayModeController = null
+        IDisplayModeController? displayModeController = null,
+        IPowerShellEngine? powerShellEngine = null,
+        IBootEnvironmentService? bootEnvironment = null,
+        IOsInstallerService? installerService = null
     ) {
         _log = log;
         _timeService = timeService;
@@ -53,6 +62,9 @@ public sealed class PreOsShell : IPreOsHost {
         _fileSystem = fileSystemService ?? new YFileSystemService();
         _consoleLogSink = consoleLogSink;
         _displayMode = displayModeController;
+        _powerShellEngine = powerShellEngine;
+        _bootEnvironment = bootEnvironment;
+        _installerService = installerService;
     }
 
     /* :: :: Constructors :: END :: */
@@ -73,6 +85,7 @@ public sealed class PreOsShell : IPreOsHost {
         _isActive = false;
         _isDiskManagerMode = false;
         _isOsMenuMode = false;
+        _isPowerShellMode = false;
         DiskSpaceQuery.SetShellActive(false);
         if (_consoleLogSink is not null) {
             _consoleLogSink.IsActive = false;
@@ -90,6 +103,24 @@ public sealed class PreOsShell : IPreOsHost {
             string diskManagerInput = ShellLineEditor.ReadLine("DiskManager> ", diskManagerMode: true);
             if (!string.IsNullOrWhiteSpace(diskManagerInput)) {
                 _isDiskManagerMode = DiskManagerCli.ExecuteCommand(diskManagerInput);
+            }
+            return PreOsAction.None;
+        }
+
+        if (_isPowerShellMode && _powerShellSession is not null) {
+            string pwshInput = ShellLineEditor.ReadLine(_powerShellSession.Prompt);
+            if (!string.IsNullOrWhiteSpace(pwshInput)) {
+                PsExecutionResult res = _powerShellSession.Execute(pwshInput);
+                if (res.ClearRequested) {
+                    ShellOutput.Clear();
+                }
+                for (int i = 0; i < res.Output.Count; i++) {
+                    ShellOutput.WriteLine(res.Output[i].Text);
+                }
+                if (res.ExitRequested) {
+                    _isPowerShellMode = false;
+                    ShellOutput.WriteLine("Exited PowerShell.");
+                }
             }
             return PreOsAction.None;
         }
@@ -280,6 +311,19 @@ public sealed class PreOsShell : IPreOsHost {
                 ExecuteKernelLogCommand(arguments);
                 break;
 
+            case "bootinfo":
+                ExecuteBootInfoCommand();
+                break;
+
+            case "install":
+                ExecuteInstallCommand(arguments);
+                break;
+
+            case "pwsh":
+            case "powershell":
+                EnterPowerShellMode(arguments);
+                break;
+
             case "clear":
             case "cls":
                 ShellOutput.Clear();
@@ -309,10 +353,38 @@ public sealed class PreOsShell : IPreOsHost {
         ShellOutput.WriteLine("  user del <name>                             Delete a local user account");
         ShellOutput.WriteLine("  wallpaper desktop|lock image <path>         Set background image path");
         ShellOutput.WriteLine("  wallpaper desktop|lock color <#RRGGBB>      Set solid background color");
-        ShellOutput.WriteLine("  display [list | current | set <idx|WxH|auto>]  Inspect or choose display resolution");
+        ShellOutput.WriteLine("  display [list | current | set <idx|WxH|auto> | scale <auto|100..200>]  Inspect or configure display");
         ShellOutput.WriteLine("  inspect <path>                              Inspect executable binary header");
         ShellOutput.WriteLine("  klog [count]                                Show recent kernel log entries");
+        ShellOutput.WriteLine("  bootinfo                                    Show Live vs Installed boot mode status");
+        ShellOutput.WriteLine("  install list                                List eligible install volumes and raw disks");
+        ShellOutput.WriteLine("  install <drive:> [overwrite]                Install Yindows onto a writable volume");
+        ShellOutput.WriteLine("  install disk <index> FORMAT                 Partition, format FAT, and install on disk");
+        ShellOutput.WriteLine("  pwsh [command]                              Enter PowerShell 7 shell or run command");
         ShellOutput.WriteLine("  clear                                       Clear the shell output");
+    }
+
+    private void EnterPowerShellMode(string initialCommand) {
+        if (_powerShellEngine is null) {
+            ShellOutput.WriteLine("PowerShell engine is unavailable.");
+            return;
+        }
+
+        _powerShellSession ??= _powerShellEngine.CreateSession(YDirectory.GetCurrentDirectory());
+        if (!string.IsNullOrWhiteSpace(initialCommand)) {
+            PsExecutionResult res = _powerShellSession.Execute(initialCommand);
+            if (res.ClearRequested) {
+                ShellOutput.Clear();
+            }
+            for (int i = 0; i < res.Output.Count; i++) {
+                ShellOutput.WriteLine(res.Output[i].Text);
+            }
+            return;
+        }
+
+        _isOsMenuMode = false;
+        _isPowerShellMode = true;
+        ShellOutput.WriteLine($"Yggdrasil PowerShell {_powerShellEngine.VersionString} (type 'exit' to return to PreOS shell)");
     }
 
     private void ExecuteTimeZoneCommand(string arguments) {
@@ -721,6 +793,100 @@ public sealed class PreOsShell : IPreOsHost {
         }
     }
 
+    private void ExecuteInstallCommand(string arguments) {
+        if (_installerService is null) {
+            ShellOutput.WriteLine("Installer service is unavailable.");
+            return;
+        }
+
+        string trimmed = arguments.Trim();
+        if (trimmed.Length == 0 || string.Equals(trimmed, "list", StringComparison.OrdinalIgnoreCase)) {
+            InstallTargetInfo[] targets = _installerService.DiscoverTargets();
+            if (targets.Length == 0) {
+                ShellOutput.WriteLine("No eligible writable volumes or blank disks were found.");
+                return;
+            }
+
+            ShellOutput.WriteLine("Eligible install targets:");
+            for (int index = 0; index < targets.Length; index++) {
+                InstallTargetInfo target = targets[index];
+                string rec = target.IsRecommended ? " [Recommended]" : string.Empty;
+                ShellOutput.WriteLine($"  [{index}] {target.Description}{rec}");
+            }
+            return;
+        }
+
+        string[] parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string tz = _timeService?.CurrentTimeZoneId ?? "UTC";
+        bool use24Hour = _timeService?.Use24HourClock ?? false;
+
+        if (parts.Length >= 3 && string.Equals(parts[0], "disk", StringComparison.OrdinalIgnoreCase)) {
+            if (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int diskIndex)) {
+                ShellOutput.WriteLine("Usage: os install disk <index> FORMAT");
+                return;
+            }
+
+            string confirm = parts[2];
+            InstallResult result = _installerService.Install(new InstallRequest(
+                TargetKind: InstallTargetKind.UnformattedPhysicalDisk,
+                TargetDriveLetter: null,
+                TargetDiskIndex: diskIndex,
+                ConfirmationText: confirm,
+                CopyEmbeddedAssets: true,
+                CreateDefaultConfig: true,
+                InitialUserName: "admin",
+                InitialPassword: string.Empty,
+                TimezoneId: tz,
+                Use24HourTime: use24Hour,
+                OverwriteExisting: false));
+            PrintInstallResult(result);
+            return;
+        }
+
+        string driveArg = parts[0].Trim().TrimEnd('\\', ':');
+        if (driveArg.Length != 1 || !char.IsLetter(driveArg[0])) {
+            ShellOutput.WriteLine("Usage: os install [list | <drive:> [overwrite] | disk <index> FORMAT]");
+            return;
+        }
+
+        bool overwrite = parts.Length >= 2 && string.Equals(parts[1], "overwrite", StringComparison.OrdinalIgnoreCase);
+        InstallResult volResult = _installerService.Install(new InstallRequest(
+            TargetKind: InstallTargetKind.ExistingVolume,
+            TargetDriveLetter: driveArg,
+            TargetDiskIndex: null,
+            ConfirmationText: string.Empty,
+            CopyEmbeddedAssets: true,
+            CreateDefaultConfig: true,
+            InitialUserName: "admin",
+            InitialPassword: string.Empty,
+            TimezoneId: tz,
+            Use24HourTime: use24Hour,
+            OverwriteExisting: overwrite));
+        PrintInstallResult(volResult);
+    }
+
+    private static void PrintInstallResult(InstallResult result) {
+        for (int index = 0; index < result.LogLines.Length; index++) {
+            ShellOutput.WriteLine("  " + result.LogLines[index]);
+        }
+        ShellOutput.WriteLine(result.Success ? $"SUCCESS: {result.Summary}" : $"FAILED: {result.Summary}");
+    }
+
+    private void ExecuteBootInfoCommand() {
+        if (_bootEnvironment is null) {
+            ShellOutput.WriteLine("Boot environment service is unavailable.");
+            return;
+        }
+
+        _bootEnvironment.Refresh();
+        BootEnvironmentInfo info = _bootEnvironment.GetInfo();
+        ShellOutput.WriteLine($"Boot Mode         : {info.Mode}");
+        ShellOutput.WriteLine($"Live Boot Media   : {(info.IsLiveBootMedia ? "Yes" : "No")}");
+        ShellOutput.WriteLine($"Installed On Disk : {(info.HasInstalledOsOnDisk ? $"Yes ({info.InstalledSystemDriveRoot})" : "No")}");
+        ShellOutput.WriteLine($"Kernel Cmdline    : {(string.IsNullOrEmpty(info.KernelCmdline) ? "(none)" : info.KernelCmdline)}");
+        ShellOutput.WriteLine($"Embedded Backups  : {info.EmbeddedAssetCount} asset(s)");
+    }
+
     private void ExecuteDisplayCommand(string arguments) {
         if (_displayMode is null) {
             ShellOutput.WriteLine("Display mode controller is unavailable.");
@@ -744,8 +910,12 @@ public sealed class PreOsShell : IPreOsHost {
             SetDisplayResolution(rest.Trim());
             return;
         }
+        if (string.Equals(subcommand, "scale", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(rest)) {
+            SetDisplayScale(rest.Trim());
+            return;
+        }
 
-        ShellOutput.WriteLine("Usage: display [current | list | set <index | WxH | auto>]");
+        ShellOutput.WriteLine("Usage: display [current | list | set <index | WxH | auto> | scale <auto | 100 | 125 | 150 | 175 | 200>]");
     }
 
     private void PrintDisplayStatus() {
@@ -758,10 +928,14 @@ public sealed class PreOsShell : IPreOsHost {
             ? $"{info.PreferredWidth.Value}x{info.PreferredHeight.Value}"
             : "Auto (firmware/driver default)";
 
+        int savedScale = _registryService?.GetInt(DisplayScaleRegistryKey, 0) ?? 0;
+        string scaleText = savedScale > 0 ? $"{savedScale}% (custom)" : "Auto";
+
         ShellOutput.WriteLine($"Driver         : {info.DriverName} ({info.DeviceName})");
         ShellOutput.WriteLine($"Current Mode   : {info.Width}x{info.Height}x{info.BitsPerPixel}");
         ShellOutput.WriteLine($"Mode Switching : {(info.SupportsModeSwitching ? "Supported (runtime)" : "Not supported (firmware GOP/EDID only)")}");
         ShellOutput.WriteLine($"Graphical Mode : {targetText}");
+        ShellOutput.WriteLine($"Display Scale  : {scaleText}");
         if (!info.SupportsModeSwitching) {
             ShellOutput.WriteLine("Tip: In VirtualBox, set Graphics Controller to VMSVGA to change resolution from PreOS.");
         }
@@ -836,6 +1010,34 @@ public sealed class PreOsShell : IPreOsHost {
         } else {
             ShellOutput.WriteLine(message);
         }
+    }
+
+    private void SetDisplayScale(string target) {
+        if (_registryService is null) {
+            ShellOutput.WriteLine("Registry service is unavailable.");
+            return;
+        }
+
+        if (string.Equals(target, "auto", StringComparison.OrdinalIgnoreCase)) {
+            _registryService.DeleteKey(DisplayScaleRegistryKey);
+            bool savedAuto = _registryService.Save();
+            ShellOutput.WriteLine(savedAuto && !_registryService.IsVolatileFallback
+                ? "Display scale set to Auto and saved."
+                : "Display scale set to Auto in volatile memory.");
+            return;
+        }
+
+        string normalized = target.Trim().TrimEnd('%');
+        if (!int.TryParse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture, out int pct) || pct < 75 || pct > 250) {
+            ShellOutput.WriteLine($"Invalid display scale '{target}'. Expected 'auto' or 75..250 (e.g. 100, 125, 150, 175, 200).");
+            return;
+        }
+
+        _registryService.SetInt(DisplayScaleRegistryKey, pct);
+        bool saved = _registryService.Save();
+        ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+            ? $"Display scale set to {pct}% and saved."
+            : $"Display scale set to {pct}% in volatile memory.");
     }
 
     /* :: :: OS Submenu Commands :: END :: */
@@ -963,6 +1165,10 @@ public sealed class PreOsShell : IPreOsHost {
             return;
         }
         path = Unquote(path);
+        if (ProtectedSystemPaths.IsVfsProtected(path)) {
+            ShellOutput.WriteLine(ProtectedSystemPaths.GetProtectionReason(path));
+            return;
+        }
         if (!_fileSystem.FileExists(path)) {
             ShellOutput.WriteLine($"File not found: {path}");
             return;
@@ -1007,6 +1213,10 @@ public sealed class PreOsShell : IPreOsHost {
             return;
         }
         path = Unquote(path);
+        if (ProtectedSystemPaths.IsVfsProtected(path)) {
+            ShellOutput.WriteLine(ProtectedSystemPaths.GetProtectionReason(path));
+            return;
+        }
         if (!_fileSystem.FileExists(path)) {
             ShellOutput.WriteLine($"File not found: {path}");
             return;
@@ -1072,6 +1282,10 @@ public sealed class PreOsShell : IPreOsHost {
         }
         if (string.IsNullOrEmpty(path)) {
             ShellOutput.WriteLine("Usage: write <file> <text>");
+            return;
+        }
+        if (ProtectedSystemPaths.IsVfsProtected(path)) {
+            ShellOutput.WriteLine(ProtectedSystemPaths.GetProtectionReason(path));
             return;
         }
         try {

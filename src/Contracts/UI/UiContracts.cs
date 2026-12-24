@@ -82,6 +82,9 @@ public interface ICompositor {
     UiRect DirtyBounds { get; }
     bool HasTrueTypeFont { get; }
     int ScalePercent { get; }
+    int? CustomScalePercent { get; }
+    void SetScaleOverride(int? scalePercent);
+    void SetDisplayPhysicalSize(int? widthCm, int? heightCm);
     int Scale(int logicalPx);
     int ScaleFont(int logicalPx);
     void SetClipRect(UiRect? clipRect);

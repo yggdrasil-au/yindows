@@ -93,9 +93,52 @@ internal static class Program {
 
         builder.WriteToFile(outputPath);
 
+        string buildDir = Path.GetDirectoryName(outputPath) ?? Directory.GetCurrentDirectory();
+        string liveAssetsDir = Path.Combine(buildDir, "LiveAssets");
+        MirrorLiveAssetsDirectory(builder, stagedPaths, windowsDir, manifestBytes, liveAssetsDir);
+
         long imageBytes = new FileInfo(outputPath).Length;
         Console.WriteLine($"[AssetSeeder] Wrote {outputPath} ({imageBytes:N0} bytes, {stagedPaths.Count} staged assets).");
         return 0;
+    }
+
+    private static void MirrorLiveAssetsDirectory(
+        Fat32ImageBuilder builder,
+        IReadOnlyList<string> stagedPaths,
+        string windowsDir,
+        byte[] manifestBytes,
+        string liveAssetsDir
+    ) {
+        if (Directory.Exists(liveAssetsDir)) {
+            Directory.Delete(liveAssetsDir, recursive: true);
+        }
+        Directory.CreateDirectory(liveAssetsDir);
+        File.WriteAllBytes(Path.Combine(liveAssetsDir, ManifestFileName), manifestBytes);
+
+        void CopyLive(string srcPath, string relPath, Func<string, byte[]> converter) {
+            if (!File.Exists(srcPath)) {
+                return;
+            }
+            try {
+                byte[] payload = converter(srcPath);
+                string dest = Path.Combine(liveAssetsDir, relPath);
+                string? dir = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(dir)) {
+                    Directory.CreateDirectory(dir);
+                }
+                File.WriteAllBytes(dest, payload);
+            } catch (Exception ex) {
+                Console.WriteLine($"[AssetSeeder][WARN] Failed mirroring live asset '{relPath}': {ex.Message}");
+            }
+        }
+
+        CopyLive(Path.Combine(windowsDir, "Fonts", "segoeui.ttf"), @"Windows\Fonts\segoeui.ttf", File.ReadAllBytes);
+        CopyLive(Path.Combine(windowsDir, "Web", "Wallpaper", "Windows", "img0.jpg"), @"Windows\Web\Wallpaper\Windows\img0.png", path => RenderCoverPng(path, WallpaperWidth, WallpaperHeight));
+        CopyLive(Path.Combine(windowsDir, "Web", "Screen", "img100.jpg"), @"Windows\Web\Screen\img100.png", path => RenderCoverPng(path, WallpaperWidth, WallpaperHeight));
+        CopyLive(Path.Combine(windowsDir, "Cursors", "aero_arrow.cur"), @"Windows\Cursors\aero_arrow.png", path => RenderCursorPng(path, IconSize));
+        CopyLive(Path.Combine(windowsDir, "System32", "@WLOGO_96x96.png"), @"Windows\System32\start_logo.png", path => RenderScaledPng(path, IconSize, IconSize));
+
+        Console.WriteLine($"[AssetSeeder] Mirrored {stagedPaths.Count} live backup asset(s) to {liveAssetsDir}");
     }
 
     /* :: :: Entry Point :: END :: */

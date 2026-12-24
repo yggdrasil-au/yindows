@@ -95,7 +95,7 @@ public sealed class LoginScreenView : IUiScreen {
         int screenWidth = _compositor?.Width ?? 1920;
         int screenHeight = _compositor?.Height ?? 1080;
         int visibleCount = Math.Min(_accounts.Count, LoginScreenLayout.MaxVisibleAccounts);
-        LoginScreenLayout layout = LoginScreenLayout.Create(screenWidth, screenHeight, visibleCount);
+        LoginScreenLayout layout = LoginScreenLayout.Create(screenWidth, screenHeight, visibleCount, _compositor?.ScalePercent);
         UserAccount selectedAccount = _accounts[_selectedIndex];
 
         if (input.CapsLockActive != _capsLockActive) {
@@ -208,7 +208,7 @@ public sealed class LoginScreenView : IUiScreen {
 
     public void Render(ICompositor compositor) {
         int visibleCount = Math.Min(_accounts.Count, LoginScreenLayout.MaxVisibleAccounts);
-        LoginScreenLayout layout = LoginScreenLayout.Create(compositor.Width, compositor.Height, Math.Max(1, visibleCount));
+        LoginScreenLayout layout = LoginScreenLayout.Create(compositor.Width, compositor.Height, Math.Max(1, visibleCount), compositor.ScalePercent);
 
         if (_fullRedrawNeeded) {
             compositor.DrawBackground(layout.ScreenBounds);

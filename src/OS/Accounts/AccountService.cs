@@ -315,18 +315,18 @@ public sealed class AccountService : IAccountService {
             return false;
         }
 
-        string accountId = GenerateDeterministicAccountId(normalizedUsername);
-        CreatePasswordMaterial(normalizedUsername, password, out string saltHex, out string hashHex, out int iterations);
-
-        UserAccount account = new(
-            accountId,
-            normalizedUsername,
-            privilegeLevel,
-            isInteractive,
-            saltHex,
-            hashHex,
-            iterations
-        );
+        UserAccount? account = null;
+        if (!TryCreateAccountRecord(
+                normalizedUsername,
+                password,
+                privilegeLevel,
+                isInteractive,
+                _clock.GetUtcNow().Ticks,
+                ++_entropyCounter,
+                out account,
+                out error) || account is null) {
+            return false;
+        }
         _accounts.Add(account);
         _log?.Info(LogSource, $"Created account '{normalizedUsername}' (privilege={privilegeLevel}, interactive={isInteractive}, hasPassword={account.HasPassword}).");
         error = string.Empty;
@@ -347,7 +347,14 @@ public sealed class AccountService : IAccountService {
         }
 
         UserAccount existing = _accounts[index];
-        CreatePasswordMaterial(existing.Username, newPassword, out string saltHex, out string hashHex, out int iterations);
+        CreatePasswordMaterial(
+            existing.Username,
+            newPassword,
+            _clock.GetUtcNow().Ticks,
+            ++_entropyCounter,
+            out string saltHex,
+            out string hashHex,
+            out int iterations);
 
         _accounts[index] = existing with {
             PasswordSaltHex = saltHex,
@@ -479,20 +486,75 @@ public sealed class AccountService : IAccountService {
         _activeSlot = activeSlot;
     }
 
+    public static UserAccount CreateDefaultSystemAccount() => new(
+        SystemAccountId,
+        SystemUsername,
+        PrivilegeLevel.System,
+        true,
+        string.Empty,
+        string.Empty,
+        0
+    );
+
+    public static bool TryCreateAccountRecord(
+        string username,
+        string? password,
+        PrivilegeLevel privilegeLevel,
+        bool isInteractive,
+        long utcTicks,
+        ulong entropySeed,
+        out UserAccount? account,
+        out string error
+    ) {
+        account = null;
+        if (!TryValidateUsername(username, out string normalizedUsername, out error)) {
+            return false;
+        }
+
+        string accountId = GenerateDeterministicAccountId(normalizedUsername, utcTicks, entropySeed);
+        CreatePasswordMaterial(
+            normalizedUsername,
+            password,
+            utcTicks,
+            entropySeed + 1,
+            out string saltHex,
+            out string hashHex,
+            out int iterations);
+
+        account = new UserAccount(
+            accountId,
+            normalizedUsername,
+            privilegeLevel,
+            isInteractive,
+            saltHex,
+            hashHex,
+            iterations);
+        error = string.Empty;
+        return true;
+    }
+
+    public static bool TryUpdatePasswordRecord(
+        UserAccount existing,
+        string? newPassword,
+        long utcTicks,
+        ulong entropySeed,
+        out UserAccount updated
+    ) {
+        CreatePasswordMaterial(existing.Username, newPassword, utcTicks, entropySeed, out string saltHex, out string hashHex, out int iterations);
+        updated = existing with {
+            PasswordSaltHex = saltHex,
+            PasswordHashHex = hashHex,
+            Pbkdf2Iterations = iterations,
+        };
+        return true;
+    }
+
     private void EnsureDefaultSystemAccount() {
         if (FindByUsername(SystemUsername) is not null) {
             return;
         }
 
-        _accounts.Insert(0, new UserAccount(
-            SystemAccountId,
-            SystemUsername,
-            PrivilegeLevel.System,
-            true,
-            string.Empty,
-            string.Empty,
-            0
-        ));
+        _accounts.Insert(0, CreateDefaultSystemAccount());
     }
 
     private int FindAccountIndex(string username) {
@@ -530,9 +592,11 @@ public sealed class AccountService : IAccountService {
         return true;
     }
 
-    private void CreatePasswordMaterial(
+    private static void CreatePasswordMaterial(
         string username,
         string? password,
+        long utcTicks,
+        ulong entropySeed,
         out string saltHex,
         out string hashHex,
         out int iterations
@@ -544,7 +608,7 @@ public sealed class AccountService : IAccountService {
             return;
         }
 
-        byte[] salt = GenerateSaltBytes(username);
+        byte[] salt = GenerateSaltBytes(username, utcTicks, entropySeed);
         byte[] hash = ManagedPbkdf2.DeriveKey(password, salt, ManagedPbkdf2.DefaultIterations, ManagedPbkdf2.DerivedKeySizeBytes);
         saltHex = ManagedCrypto.ToHex(salt);
         hashHex = ManagedCrypto.ToHex(hash);
@@ -553,18 +617,16 @@ public sealed class AccountService : IAccountService {
 
     // Interim bare-metal entropy source mixing RTC ticks, monotonic counter, and username bytes
     // until Cosmos HAL exposes a hardware RNG abstraction.
-    private byte[] GenerateSaltBytes(string context) {
-        _entropyCounter++;
-        long utcTicks = _clock.GetUtcNow().Ticks;
-        string seed = $"{utcTicks.ToString(CultureInfo.InvariantCulture)}:{_entropyCounter.ToString(CultureInfo.InvariantCulture)}:{context}";
+    private static byte[] GenerateSaltBytes(string context, long utcTicks, ulong entropySeed) {
+        string seed = $"{utcTicks.ToString(CultureInfo.InvariantCulture)}:{entropySeed.ToString(CultureInfo.InvariantCulture)}:{context}";
         byte[] digest = ManagedSha256.ComputeHash(Encoding.UTF8.GetBytes(seed));
         byte[] salt = new byte[ManagedPbkdf2.SaltSizeBytes];
         Array.Copy(digest, 0, salt, 0, ManagedPbkdf2.SaltSizeBytes);
         return salt;
     }
 
-    private string GenerateDeterministicAccountId(string username) {
-        byte[] bytes = GenerateSaltBytes("acct-id:" + username);
+    private static string GenerateDeterministicAccountId(string username, long utcTicks, ulong entropySeed) {
+        byte[] bytes = GenerateSaltBytes("acct-id:" + username, utcTicks, entropySeed);
         bytes[6] = (byte)((bytes[6] & 0x0F) | 0x40);
         bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
         string hex = ManagedCrypto.ToHex(bytes);
