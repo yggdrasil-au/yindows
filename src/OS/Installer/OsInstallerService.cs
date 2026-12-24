@@ -11,11 +11,12 @@ using yggdrasilKernel.OS.Registry;
 namespace yggdrasilKernel.OS.Installer;
 
 /// <summary>
-/// OS-layer installer engine deploying Yindows directory layout, embedded backup assets,
-/// system registry hives, user accounts, and installation markers onto a chosen volume or formatted disk.
+/// OS-layer installer engine supporting Windows 10-style clean bootable GPT installation
+/// (ESP + BIOS Boot + Yggdrasil Meta + Data C:) and optional non-destructive volume refresh.
 /// </summary>
 public sealed class OsInstallerService : IOsInstallerService {
     private const string LogSource = "OsInstaller";
+    private const ulong MinBootableDiskBytes = 256UL * 1024UL * 1024UL;
 
     private static readonly string[] RequiredDirectories = new[] {
         "Windows",
@@ -103,7 +104,7 @@ public sealed class OsInstallerService : IOsInstallerService {
             }
 
             string description = hasExisting
-                ? $"{letter}:\\ ({deviceName}) - Existing Yindows install detected"
+                ? $"{letter}:\\ ({deviceName}) - Existing Yindows install (clean format or overwrite)"
                 : $"{letter}:\\ ({deviceName}) - Writable FAT volume";
 
             targets.Add(new InstallTargetInfo(
@@ -143,7 +144,7 @@ public sealed class OsInstallerService : IOsInstallerService {
                 HasExistingInstall: false,
                 RequiresFormat: true,
                 IsRecommended: recommended,
-                Description: $"Disk {disk.DiskIndex} ({disk.DeviceName}) - {partitionNote}, format required"));
+                Description: $"Disk {disk.DiskIndex} ({disk.DeviceName}) - {partitionNote}, clean GPT bootable format"));
         }
 
         return targets.ToArray();
@@ -183,22 +184,35 @@ public sealed class OsInstallerService : IOsInstallerService {
         }
 
         bool formattedDisk = false;
+        bool bootloaderInstalled = false;
         string targetLetter;
-        if (request.TargetKind == InstallTargetKind.UnformattedPhysicalDisk) {
+        bool doCleanFormat = request.TargetKind == InstallTargetKind.UnformattedPhysicalDisk || request.CleanFormatDisk;
+
+        if (doCleanFormat) {
             if (!string.Equals((request.ConfirmationText ?? string.Empty).Trim(), "FORMAT", StringComparison.Ordinal)) {
                 return Fail("Format aborted: confirmation text must equal 'FORMAT'.", logs);
             }
 
             if (_diskManagement is null) {
-                return Fail("Disk management service is unavailable; cannot format raw disks.", logs);
+                return Fail("Disk management service is unavailable; cannot clean-format disks.", logs);
             }
 
-            if (!request.TargetDiskIndex.HasValue) {
-                return Fail("No physical disk index was specified.", logs);
+            int? diskIndex = request.TargetDiskIndex;
+            if (!diskIndex.HasValue && !string.IsNullOrWhiteSpace(request.TargetDriveLetter)) {
+                PhysicalDiskInfo[] disks = _diskManagement.GetPhysicalDisks();
+                diskIndex = FindDiskIndexForDrive(disks, ExtractDriveLetter(request.TargetDriveLetter));
             }
 
-            AddLog($"Partitioning and formatting Disk {request.TargetDiskIndex.Value}...");
-            if (!_diskManagement.PrepareAndFormatDisk(request.TargetDiskIndex.Value, out string? assignedLetter, out string diskMsg)
+            if (!diskIndex.HasValue) {
+                return Fail("No physical disk index was specified for clean format.", logs);
+            }
+
+            AddLog($"Creating Windows 10-style GPT layout (ESP + BIOS Boot + Meta + Data C:) on Disk {diskIndex.Value}...");
+            if (!_diskManagement.PrepareAndFormatBootableDisk(
+                    diskIndex.Value,
+                    out string? assignedLetter,
+                    out bootloaderInstalled,
+                    out string diskMsg)
                 || string.IsNullOrWhiteSpace(assignedLetter)) {
                 AddLog(diskMsg);
                 return Fail(diskMsg, logs);
@@ -263,10 +277,13 @@ public sealed class OsInstallerService : IOsInstallerService {
         }
 
         AddLog("Writing installation marker Yindows\\install.meta...");
-        WriteInstallMarker(targetRoot, targetLetter, filesDeployed);
+        WriteInstallMarker(targetRoot, targetLetter, filesDeployed, formattedDisk, bootloaderInstalled);
 
         _bootEnvironment.Refresh();
-        string summary = $"Installed Yindows to {targetRoot} ({filesDeployed} asset(s) deployed).";
+        string bootNote = formattedDisk
+            ? (bootloaderInstalled ? " (UEFI+BIOS bootloader installed)" : " (disk formatted; bootloader incomplete)")
+            : " (in-place update; bootloader unchanged)";
+        string summary = $"Installed Yindows to {targetRoot} ({filesDeployed} asset(s) deployed){bootNote}.";
         AddLog(summary);
 
         return new InstallResult(
@@ -334,15 +351,19 @@ public sealed class OsInstallerService : IOsInstallerService {
         _fileSystem.WriteAllText(OsPaths.CombineDriveRelative(targetRoot, @"Yindows\Config\accounts.reg.b"), storeContent);
     }
 
-    private void WriteInstallMarker(string targetRoot, string targetLetter, int filesDeployed) {
+    private void WriteInstallMarker(string targetRoot, string targetLetter, int filesDeployed, bool formattedDisk, bool bootloaderInstalled) {
         string utc = _clock.GetUtcNow().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
         OsBootMode sourceMode = _bootEnvironment.GetInfo().Mode;
+        string layout = formattedDisk ? "GPT-Win10" : "Existing";
+        string boot = bootloaderInstalled ? "Limine(UEFI+BIOS)" : "None";
         string content =
             "YINSTALL01\n"
-            + "Version=1\n"
+            + "Version=2\n"
             + $"InstalledUtc={utc}\n"
             + $"TargetDrive={targetLetter}:\\\n"
             + $"SourceMode={sourceMode}\n"
+            + $"Layout={layout}\n"
+            + $"Bootloader={boot}\n"
             + $"DeployedAssets={filesDeployed.ToString(CultureInfo.InvariantCulture)}\n";
         _fileSystem.WriteAllText(OsPaths.CombineDriveRelative(targetRoot, @"Yindows\install.meta"), content);
     }

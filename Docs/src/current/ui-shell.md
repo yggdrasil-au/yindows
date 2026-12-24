@@ -2,7 +2,7 @@
 
 * **Status:** Current / Phase 2 Wave 3
 * **Scope:** Layer 3 software compositor, input routing, isolated UI screens, `UI.WindowManager`, and contract-isolated `Apps`
-* **Primary Source Paths:** `src/UI/Core/`, `src/UI/LockScreen/`, `src/UI/LoginScreen/`, `src/UI/Desktop/`, `src/UI/WindowManager/`, `src/UI/Host/`, `src/Apps/Settings/`, `src/Apps/FileExplorer/`, `src/Apps/SystemMonitor/`, `src/Apps/Terminal/`, `src/Apps/Installer/`
+* **Primary Source Paths:** `src/UI/Core/`, `src/UI/BootMenu/`, `src/UI/LockScreen/`, `src/UI/LoginScreen/`, `src/UI/Desktop/`, `src/UI/WindowManager/`, `src/UI/Host/`, `src/Apps/Settings/`, `src/Apps/FileExplorer/`, `src/Apps/SystemMonitor/`, `src/Apps/Terminal/`, `src/Apps/Installer/`
 
 `src/UI/` implements the Windows 10-style graphical shell on top of `Contracts`, `Kernel`, and `OS` interfaces, while `src/Apps/` hosts built-in GUI applications strictly isolated behind `Contracts.*`.
 
@@ -25,8 +25,9 @@ Rendering uses dirty-rectangle invalidation (`Invalidate(Rect)` / `InvalidateAll
 
 `LockScreenView`, `LoginScreenView`, `DesktopView`, and `WindowManagerService` have zero compile-time references to one another. `UiSessionHost` (`src/UI/Host/UiSessionHost.cs`) coordinates active screen transitions, drains input queues between screens, preserves open windows across `Lock`, and calls `WindowManager.CloseAll()` on `Sign Out`, `Return to PreOs`, and `Shutdown`:
 
+- **`BootMenuView` (`src/UI/BootMenu/`)**: Full-screen graphical Boot Manager launched via `os boot gui` (or `G` inside the CLI boot menu). Displays discovered `YggdrasilInstalled`, `YggdrasilLive`, `PreOsShell`, and preview-only external Windows/Linux entries with `[Default]`, `[Active]`, and `[External]` tags, keyboard (`Up`/`Down`/`Enter`/`Esc`) and mouse controls, **Boot Selected**, **Set Default**, **Auto Default** (preferring Installed OS over Live CD), and **Return to PreOs**.
 - **`LockScreenView`**: Displays Lock wallpaper or solid `#004275`, bottom-left time (`12-hour` by default or `24-hour` via `ITimeService.Use24HourClock`) and invariant date (`dddd, MMMM d`), and dismisses to `LoginScreen` on any keypress or left click.
-- **`LoginScreenView`**: Displays darkened Lock wallpaper or solid background, bottom-left persisted account list (pre-selecting `SYSTEM`), centered user badge with either a direct `"Sign in"` button (for passwordless accounts) or a masked password box (`•`, `Backspace`, `Enter`, Caps Lock indicator, inline error), and bottom-right `Return to PreOs` and `Shutdown` controls.
+- **`LoginScreenView`**: Displays darkened Lock wallpaper or solid background, bottom-left persisted account list (pre-selecting `SYSTEM`), centered user badge with either a direct `"Sign in"` button (for passwordless accounts) or a masked password box (`•`, blinking typing caret at `530 ms` interval held solid while typing, `Backspace`, `Enter`, Caps Lock indicator, inline error), and bottom-right `Return to PreOs` and `Shutdown` controls.
 - **`DesktopView` & `WindowManagerService`**: Displays Desktop wallpaper or solid `#005A9E`, **Desktop Shortcut Icons** filtered via `IAppDescriptor.ShowOnDesktop` (rendered behind open windows with single-click selection, `Enter` key when unfocused, or double-click launch), layered open/focused windows (draggable titlebars, draggable borders/corners for live resizing respecting per-app `IAppDescriptor.MinWidth`/`MinHeight`, `Minimize`/`Maximize`/`Close` chrome buttons, automatic rescaling on live resolution switches), a bottom taskbar (`Start` button, icon-only running-window tiles (`46x42` logical px centered vector icons per `AppId`) for focusing/minimizing, and a live `hh:mm:ss` + `DD/MM/YYYY` local time/date tray), and a Start menu populated dynamically with apps where `IAppDescriptor.ShowInStartMenu == true` (displaying a `LIVE` badge when booted from Live ISO media) alongside `Lock`, `Sign Out`, `Return to PreOs`, and `Shutdown`.
 
 ## Built-In Apps (`src/Apps/`)

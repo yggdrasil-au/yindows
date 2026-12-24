@@ -32,6 +32,7 @@ public static class YVolumeManager {
     private static readonly Dictionary<string, string> _currentDirectories = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> _readOnlyMounts = new(StringComparer.OrdinalIgnoreCase);
     private static Partition? _metadataPartition;
+    private static ulong _bootedOsVolumeKey;
     private static IKernelLog? _log;
 
     public static string CurrentDrive { get; private set; } = "C";
@@ -67,7 +68,8 @@ public static class YVolumeManager {
         return false;
     }
 
-    public static void InitializeStorage() {
+    public static void InitializeStorage(ulong bootedRootVolumeKey = 0) {
+        _bootedOsVolumeKey = bootedRootVolumeKey;
         IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
         if (devices.Count == 0) {
             LogMessage(LogLevel.Warning, "No storage devices found.");
@@ -131,7 +133,10 @@ public static class YVolumeManager {
             IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(device);
             for (int partitionIndex = 0; partitionIndex < partitions.Count; partitionIndex++) {
                 Partition partition = partitions[partitionIndex];
-                if (ReferenceEquals(partition, _metadataPartition) || IsMetadataPartition(partition)) {
+                if (ReferenceEquals(partition, _metadataPartition)
+                    || IsMetadataPartition(partition)
+                    || DiskFormatter.IsEfiSystemPartition(partition)
+                    || DiskFormatter.IsBiosBootPartition(partition)) {
                     continue;
                 }
                 volumes.Add(partition);
@@ -140,18 +145,39 @@ public static class YVolumeManager {
 
         List<string> mountPaths = new();
         bool[] mounted = new bool[volumes.Count];
+        bool[] isOptical = new bool[volumes.Count];
         int volumeNumber = 1;
         for (int index = 0; index < volumes.Count; index++) {
             Partition partition = volumes[index];
             string mountPath = $"/Device/HarddiskVolume{volumeNumber++}";
             mountPaths.Add(mountPath);
-            if (!VfsManager.TryMount(DiskFormatter.FatFilesystemName, partition, MountFlags.None, mountPath, out VfsMount? mount)) {
-                LogMessage(LogLevel.Warning, $"Mount failed for {partition.Name} at {mountPath}; it was not formatted.");
+
+            bool opticalCandidate = IsOpticalPartition(partition);
+            if (opticalCandidate) {
+                if (VfsManager.TryMount(DiskFormatter.Iso9660FilesystemName, partition, MountFlags.ReadOnly, mountPath, out VfsMount? isoMount)) {
+                    mounted[index] = true;
+                    isOptical[index] = true;
+                    _readOnlyMounts.Add(mountPath.TrimEnd('/'));
+                    LogMessage(LogLevel.Info, $"Mounted ISO9660 {partition.Name} at {isoMount.MountPoint} (read-only)");
+                    continue;
+                }
+            }
+
+            if (VfsManager.TryMount(DiskFormatter.FatFilesystemName, partition, MountFlags.None, mountPath, out VfsMount? mount)) {
+                mounted[index] = true;
+                LogMessage(LogLevel.Info, $"Mounted {partition.Name} at {mount.MountPoint}");
                 continue;
             }
 
-            mounted[index] = true;
-            LogMessage(LogLevel.Info, $"Mounted {partition.Name} at {mount.MountPoint}");
+            if (!opticalCandidate && VfsManager.TryMount(DiskFormatter.Iso9660FilesystemName, partition, MountFlags.ReadOnly, mountPath, out VfsMount? fallbackIso)) {
+                mounted[index] = true;
+                isOptical[index] = true;
+                _readOnlyMounts.Add(mountPath.TrimEnd('/'));
+                LogMessage(LogLevel.Info, $"Mounted ISO9660 {partition.Name} at {fallbackIso.MountPoint} (read-only fallback)");
+                continue;
+            }
+
+            LogMessage(LogLevel.Warning, $"Mount failed for {partition.Name} at {mountPath}; it was not formatted.");
         }
 
         ulong[] volumeKeys = new ulong[volumes.Count];
@@ -164,26 +190,19 @@ public static class YVolumeManager {
             legacyKeys[index] = GetLegacyDeviceKey(volumes[index].Host);
         }
 
-        List<DriveRecord> fileRecords = ReadRegistryFiles(mountPaths, mounted, volumes, volumeKeys, out string?[] selfLetters);
-        List<DriveRecord> records;
-        if (_metadataPartition is null) {
-            records = fileRecords;
-        } else {
-            records = ReadRegistry(_metadataPartition, out _, out int activeSlot);
-            if (activeSlot < 0) {
-                records = fileRecords;
-            } else {
-                for (int i = 0; i < fileRecords.Count; i++) {
-                    DriveRecord candidate = fileRecords[i];
-                    if (FindRecord(records, candidate.DeviceKey, candidate.StartSector, candidate.SectorCount) < 0
-                        && records.Count < MaximumRegistryRecords) {
-                        records.Add(candidate);
-                    }
-                }
-            }
+        string?[] selfLetters = ReadSelfLetters(mountPaths, mounted, volumes, volumeKeys);
+        int bootedIndex = FindBootedOsVolumeIndex(mountPaths, mounted, isOptical, volumeKeys, selfLetters, _bootedOsVolumeKey);
+        if (bootedIndex >= 0 && _bootedOsVolumeKey == 0) {
+            _bootedOsVolumeKey = volumeKeys[bootedIndex];
         }
 
-        string[] driveNames = AssignLetters(volumes, mounted, volumeKeys, legacyKeys, selfLetters, records);
+        List<PersistedDriveMapping> centralRecords = ReadCentralMappings(mountPaths, mounted, bootedIndex);
+        List<DriveRecord> records = ConvertMappingsToRecords(centralRecords);
+
+        VolumeAssignmentResult assignment = ResolveWithPolicy(volumes, mounted, isOptical, volumeKeys, legacyKeys, selfLetters, bootedIndex, centralRecords);
+        string[] driveNames = assignment.AssignedLetters;
+        records = ConvertMappingsToRecords(assignment.UpdatedCentralRecords);
+
         for (int index = 0; index < volumes.Count; index++) {
             string driveName = driveNames[index];
             if (!mounted[index]) {
@@ -194,20 +213,464 @@ public static class YVolumeManager {
                 continue;
             }
 
-            AssignDriveLetter(driveName, mountPaths[index]);
+            AssignDriveLetterInternal(driveName, mountPaths[index], persistImmediately: false);
             LogMessage(LogLevel.Info, $"{driveName}:\\ -> {mountPaths[index]} ({volumes[index].Name})");
         }
 
         if (_metadataPartition is not null) {
             SaveRegistry(_metadataPartition, records);
         }
-        SaveRegistryFiles(mountPaths, mounted, volumes, volumeKeys, driveNames, records);
+        SaveCentralAndSelfMetadata(mountPaths, mounted, isOptical, volumes, volumeKeys, driveNames, assignment.PreserveOriginalSelfTag, bootedIndex, records);
 
         if (!SetCurrentDrive("C")) {
             foreach (KeyValuePair<string, string> drive in _driveLinks) {
                 SetCurrentDrive(drive.Key);
                 break;
             }
+        }
+    }
+
+    private static bool IsOpticalPartition(Partition partition) {
+        return partition.BlockSize == 2048
+            || partition.Host.BlockSize == 2048
+            || partition.Host.Name.StartsWith("cdrom", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string?[] ReadSelfLetters(
+        List<string> mountPaths,
+        bool[] mounted,
+        IReadOnlyList<Partition> partitions,
+        ulong[] volumeKeys
+    ) {
+        string?[] selfLetters = new string?[mountPaths.Count];
+        for (int mountIndex = 0; mountIndex < mountPaths.Count; mountIndex++) {
+            if (!mounted[mountIndex]) {
+                continue;
+            }
+            ulong ownKey = mountIndex < volumeKeys.Length ? volumeKeys[mountIndex] : GetPartitionIdentityKey(partitions[mountIndex]);
+            List<DriveRecord> temp = new();
+            if (TryReadRegistryFile(mountPaths[mountIndex] + RegistryFileName, temp, out string? selfLetter, out ulong selfKey)
+                && !string.IsNullOrEmpty(selfLetter)
+                && (selfKey == ownKey || selfKey == 0)) {
+                selfLetters[mountIndex] = selfLetter;
+            }
+        }
+        return selfLetters;
+    }
+
+    private static int FindBootedOsVolumeIndex(
+        List<string> mountPaths,
+        bool[] mounted,
+        bool[] isOptical,
+        ulong[] volumeKeys,
+        string?[] selfLetters,
+        ulong preferredBootKey
+    ) {
+        if (preferredBootKey != 0) {
+            for (int i = 0; i < mountPaths.Count; i++) {
+                if (mounted[i] && !isOptical[i] && volumeKeys[i] == preferredBootKey) {
+                    return i;
+                }
+            }
+        }
+
+        int firstInstalled = -1;
+        for (int i = 0; i < mountPaths.Count; i++) {
+            if (!mounted[i] || isOptical[i] || IsMountReadOnly(mountPaths[i])) {
+                continue;
+            }
+            if (!MountHasOsInstall(mountPaths[i])) {
+                continue;
+            }
+            if (string.Equals(selfLetters[i], "C", StringComparison.OrdinalIgnoreCase)) {
+                return i;
+            }
+            if (firstInstalled < 0) {
+                firstInstalled = i;
+            }
+        }
+
+        return firstInstalled;
+    }
+
+    private static bool MountHasOsInstall(string mountPath) {
+        string root = mountPath.TrimEnd('/');
+        try {
+            return File.Exists(root + "/Yindows/install.meta")
+                || File.Exists(root + "/Yindows/Config/system.reg.a")
+                || File.Exists(root + "/Yindows/Config/system.reg.b");
+        } catch (IOException) {
+            return false;
+        } catch (UnauthorizedAccessException) {
+            return false;
+        }
+    }
+
+    private static List<PersistedDriveMapping> ReadCentralMappings(
+        List<string> mountPaths,
+        bool[] mounted,
+        int bootedIndex
+    ) {
+        List<DriveRecord> centralRecords = new();
+        if (bootedIndex >= 0 && bootedIndex < mountPaths.Count && mounted[bootedIndex]) {
+            TryReadRegistryFile(mountPaths[bootedIndex] + RegistryFileName, centralRecords, out _, out _);
+        }
+
+        if (centralRecords.Count == 0 && _metadataPartition is not null) {
+            List<DriveRecord> metaRecords = ReadRegistry(_metadataPartition, out _, out int activeSlot);
+            if (activeSlot >= 0) {
+                centralRecords = metaRecords;
+            }
+        }
+
+        List<PersistedDriveMapping> mappings = new(centralRecords.Count);
+        for (int i = 0; i < centralRecords.Count; i++) {
+            DriveRecord rec = centralRecords[i];
+            if (rec.StartSector == 0 || rec.SectorCount == 0) {
+                continue;
+            }
+            mappings.Add(new PersistedDriveMapping(rec.DeviceKey, rec.StartSector, rec.SectorCount, rec.Letter, IsOnline: false, IsBootedOs: false));
+        }
+        return mappings;
+    }
+
+    private static VolumeAssignmentResult ResolveWithPolicy(
+        List<Partition> volumes,
+        bool[] mounted,
+        bool[] isOptical,
+        ulong[] volumeKeys,
+        ulong[] legacyKeys,
+        string?[] selfLetters,
+        int bootedIndex,
+        IReadOnlyList<PersistedDriveMapping> centralRecords
+    ) {
+        List<VolumeAssignmentInput> inputs = new(volumes.Count);
+        List<int> mapToOriginal = new(volumes.Count);
+        for (int i = 0; i < volumes.Count; i++) {
+            if (!mounted[i]) {
+                continue;
+            }
+            Partition p = volumes[i];
+            inputs.Add(new VolumeAssignmentInput(
+                VolumeKey: volumeKeys[i],
+                LegacyKey: legacyKeys[i],
+                StartSector: p.StartSector,
+                SectorCount: p.BlockCount,
+                SelfLetter: selfLetters[i],
+                IsReadOnly: isOptical[i],
+                IsOptical: isOptical[i],
+                IsBootedOs: i == bootedIndex));
+            mapToOriginal.Add(i);
+        }
+
+        VolumeAssignmentResult compact = DriveLetterPolicy.Resolve(inputs, centralRecords);
+        string[] fullAssigned = new string[volumes.Count];
+        bool[] fullPreserve = new bool[volumes.Count];
+        for (int i = 0; i < fullAssigned.Length; i++) {
+            fullAssigned[i] = string.Empty;
+        }
+        for (int k = 0; k < mapToOriginal.Count; k++) {
+            int orig = mapToOriginal[k];
+            fullAssigned[orig] = compact.AssignedLetters[k];
+            fullPreserve[orig] = compact.PreserveOriginalSelfTag[k];
+        }
+        return new VolumeAssignmentResult(fullAssigned, compact.UpdatedCentralRecords, fullPreserve);
+    }
+
+    private static List<DriveRecord> ConvertMappingsToRecords(IReadOnlyList<PersistedDriveMapping> mappings) {
+        List<DriveRecord> records = new(mappings.Count);
+        for (int i = 0; i < mappings.Count; i++) {
+            PersistedDriveMapping m = mappings[i];
+            records.Add(new DriveRecord(m.VolumeKey, m.StartSector, m.SectorCount, m.Letter));
+        }
+        return records;
+    }
+
+    private static void SaveCentralAndSelfMetadata(
+        List<string> mountPaths,
+        bool[] mounted,
+        bool[] isOptical,
+        IReadOnlyList<Partition> partitions,
+        ulong[] volumeKeys,
+        string[] driveLetters,
+        bool[] preserveSelfTag,
+        int bootedIndex,
+        List<DriveRecord> centralRecords
+    ) {
+        StringBuilder bodyBuilder = new();
+        for (int index = 0; index < centralRecords.Count; index++) {
+            DriveRecord record = centralRecords[index];
+            bodyBuilder.Append(record.DeviceKey.ToString("X16", CultureInfo.InvariantCulture)).Append('|')
+                .Append(record.StartSector.ToString(CultureInfo.InvariantCulture)).Append('|')
+                .Append(record.SectorCount.ToString(CultureInfo.InvariantCulture)).Append('|')
+                .Append(record.Letter).Append('\n');
+        }
+        string recordLines = bodyBuilder.ToString();
+
+        for (int mountIndex = 0; mountIndex < mountPaths.Count; mountIndex++) {
+            string mountPath = mountPaths[mountIndex];
+            if (!mounted[mountIndex]
+                || isOptical[mountIndex]
+                || !ShouldPersistMetadataFile(partitions[mountIndex])
+                || IsMountReadOnly(mountPath)) {
+                continue;
+            }
+
+            bool isCentralOsDrive = mountIndex == bootedIndex
+                || (bootedIndex < 0 && string.Equals(driveLetters[mountIndex], "C", StringComparison.OrdinalIgnoreCase));
+
+            if (!isCentralOsDrive && preserveSelfTag[mountIndex]) {
+                // Keep secondary OS drive's own SELF|C|<key> intact without mutating it.
+                continue;
+            }
+
+            string letter = mountIndex < driveLetters.Length ? driveLetters[mountIndex] : string.Empty;
+            ulong key = mountIndex < volumeKeys.Length ? volumeKeys[mountIndex] : 0;
+            StringBuilder perVolume = new();
+            perVolume.Append(RegistryMagic).Append('\n');
+            if (!string.IsNullOrEmpty(letter) && key != 0) {
+                perVolume.Append(VolumeIdentity.FormatSelfTag(letter, key)).Append('\n');
+            }
+            if (isCentralOsDrive) {
+                perVolume.Append(recordLines);
+            }
+
+            try {
+                File.WriteAllText(mountPath + RegistryFileName, perVolume.ToString());
+            } catch (UnauthorizedAccessException) {
+                _readOnlyMounts.Add(mountPath.TrimEnd('/'));
+            } catch (NotSupportedException) {
+                _readOnlyMounts.Add(mountPath.TrimEnd('/'));
+            } catch (IOException exception) {
+                _readOnlyMounts.Add(mountPath.TrimEnd('/'));
+                LogMessage(LogLevel.Debug, $"Skipped drive-letter metadata on {mountPath}: {exception.Message}");
+            }
+        }
+    }
+
+    public static ulong ComputePartitionIdentityKey(Partition partition) => GetPartitionIdentityKey(partition);
+
+    public static void WriteInitialSelfTag(string mountPath, string letter, ulong volumeKey) {
+        if (string.IsNullOrWhiteSpace(mountPath) || string.IsNullOrWhiteSpace(letter) || volumeKey == 0) {
+            return;
+        }
+
+        string path = mountPath.TrimEnd('/') + RegistryFileName;
+        string content = RegistryMagic + "\n" + VolumeIdentity.FormatSelfTag(letter.Trim().ToUpperInvariant(), volumeKey) + "\n";
+        try {
+            File.WriteAllText(path, content);
+        } catch (IOException ex) {
+            LogMessage(LogLevel.Warning, $"Could not write initial SELF tag to {path}: {ex.Message}");
+        }
+    }
+
+    public static PersistedDriveMapping[] GetPersistedDriveMappings() {
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
+        List<string> mountPaths = new();
+        List<Partition> partitions = new();
+        List<bool> isOpticalList = new();
+        for (int i = 0; i < mounts.Count; i++) {
+            VfsMount m = mounts[i];
+            if (m.Partition is null) {
+                continue;
+            }
+            mountPaths.Add(m.MountPoint);
+            partitions.Add(m.Partition);
+            isOpticalList.Add(IsOpticalPartition(m.Partition));
+        }
+
+        bool[] mounted = new bool[mountPaths.Count];
+        ulong[] keys = new ulong[mountPaths.Count];
+        for (int i = 0; i < mountPaths.Count; i++) {
+            mounted[i] = true;
+            keys[i] = GetPartitionIdentityKey(partitions[i]);
+        }
+
+        bool[] isOptical = isOpticalList.ToArray();
+        string?[] selfLetters = ReadSelfLetters(mountPaths, mounted, partitions, keys);
+        int bootedIndex = FindBootedOsVolumeIndex(mountPaths, mounted, isOptical, keys, selfLetters, _bootedOsVolumeKey);
+        List<PersistedDriveMapping> records = ReadCentralMappings(mountPaths, mounted, bootedIndex);
+
+        List<PersistedDriveMapping> result = new(records.Count);
+        for (int r = 0; r < records.Count; r++) {
+            PersistedDriveMapping rec = records[r];
+            bool online = false;
+            bool isBooted = false;
+            for (int i = 0; i < partitions.Count; i++) {
+                if (!isOptical[i] && keys[i] == rec.VolumeKey
+                    && partitions[i].StartSector == rec.StartSector
+                    && partitions[i].BlockCount == rec.SectorCount) {
+                    online = true;
+                    isBooted = i == bootedIndex;
+                    break;
+                }
+            }
+            result.Add(rec with { IsOnline = online, IsBootedOs = isBooted });
+        }
+        return result.ToArray();
+    }
+
+    public static bool RemovePersistedDriveMapping(string letterOrKey, out string message) {
+        if (string.IsNullOrWhiteSpace(letterOrKey)) {
+            message = "Specify a drive letter or 16-hex-digit volume key.";
+            return false;
+        }
+
+        string token = letterOrKey.Trim().TrimEnd(':', '\\', '/');
+        PersistedDriveMapping[] current = GetPersistedDriveMappings();
+        int removeIndex = -1;
+        for (int i = 0; i < current.Length; i++) {
+            PersistedDriveMapping m = current[i];
+            if (string.Equals(m.Letter, token, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(m.VolumeKey.ToString("X16", CultureInfo.InvariantCulture), token, StringComparison.OrdinalIgnoreCase)) {
+                removeIndex = i;
+                break;
+            }
+        }
+
+        if (removeIndex < 0) {
+            message = $"No persisted drive entry matched '{token}'.";
+            return false;
+        }
+
+        if (current[removeIndex].IsBootedOs) {
+            message = $"Cannot remove active booted OS entry '{current[removeIndex].Letter}:\\'.";
+            return false;
+        }
+
+        List<DriveRecord> updated = new(current.Length);
+        for (int i = 0; i < current.Length; i++) {
+            if (i != removeIndex) {
+                updated.Add(new DriveRecord(current[i].VolumeKey, current[i].StartSector, current[i].SectorCount, current[i].Letter));
+            }
+        }
+
+        PersistCentralRecordsOnly(updated);
+        message = $"Removed persisted drive entry '{current[removeIndex].Letter}:\\' ({current[removeIndex].VolumeKey:X16}).";
+        return true;
+    }
+
+    public static int PruneOfflineDriveMappings(out string message) {
+        PersistedDriveMapping[] current = GetPersistedDriveMappings();
+        List<DriveRecord> kept = new(current.Length);
+        int removed = 0;
+        for (int i = 0; i < current.Length; i++) {
+            if (current[i].IsOnline || current[i].IsBootedOs) {
+                kept.Add(new DriveRecord(current[i].VolumeKey, current[i].StartSector, current[i].SectorCount, current[i].Letter));
+            } else {
+                removed++;
+            }
+        }
+
+        if (removed > 0) {
+            PersistCentralRecordsOnly(kept);
+        }
+        message = removed == 0 ? "No offline persisted drive entries to prune." : $"Pruned {removed} offline persisted drive entry(s).";
+        return removed;
+    }
+
+    public static bool SwitchBootedOsVolume(string driveRoot, out string message) {
+        if (!TryNormalizeDriveName(driveRoot, out string letter) || !_driveLinks.TryGetValue(letter, out string? mountPath)) {
+            message = $"Drive '{driveRoot}' is not currently mounted.";
+            return false;
+        }
+
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
+        List<string> mountPaths = new();
+        List<Partition> partitions = new();
+        List<bool> isOpticalList = new();
+        int targetIndex = -1;
+        for (int i = 0; i < mounts.Count; i++) {
+            VfsMount m = mounts[i];
+            if (m.Partition is null) {
+                continue;
+            }
+            if (string.Equals(m.MountPoint.TrimEnd('/'), mountPath.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)) {
+                targetIndex = mountPaths.Count;
+            }
+            mountPaths.Add(m.MountPoint);
+            partitions.Add(m.Partition);
+            isOpticalList.Add(IsOpticalPartition(m.Partition));
+        }
+
+        if (targetIndex < 0 || isOpticalList[targetIndex]) {
+            message = $"Drive '{letter}:\\' cannot be selected as the booted OS volume.";
+            return false;
+        }
+
+        bool[] mounted = new bool[mountPaths.Count];
+        ulong[] keys = new ulong[mountPaths.Count];
+        ulong[] legacyKeys = new ulong[mountPaths.Count];
+        for (int i = 0; i < mountPaths.Count; i++) {
+            mounted[i] = true;
+            keys[i] = GetPartitionIdentityKey(partitions[i]);
+            legacyKeys[i] = GetLegacyDeviceKey(partitions[i].Host);
+        }
+
+        bool[] isOptical = isOpticalList.ToArray();
+        _bootedOsVolumeKey = keys[targetIndex];
+        string?[] selfLetters = ReadSelfLetters(mountPaths, mounted, partitions, keys);
+        List<PersistedDriveMapping> central = ReadCentralMappings(mountPaths, mounted, targetIndex);
+        VolumeAssignmentResult assignment = ResolveWithPolicy(partitions, mounted, isOptical, keys, legacyKeys, selfLetters, targetIndex, central);
+
+        _driveLinks.Clear();
+        _currentDirectories.Clear();
+        for (int i = 0; i < mountPaths.Count; i++) {
+            string assigned = assignment.AssignedLetters[i];
+            if (assigned.Length == 0) {
+                continue;
+            }
+            _driveLinks[assigned] = mountPaths[i].TrimEnd('/');
+            _currentDirectories[assigned] = mountPaths[i].TrimEnd('/');
+        }
+        SetCurrentDrive("C");
+
+        List<DriveRecord> records = ConvertMappingsToRecords(assignment.UpdatedCentralRecords);
+        if (_metadataPartition is not null) {
+            SaveRegistry(_metadataPartition, records);
+        }
+        SaveCentralAndSelfMetadata(mountPaths, mounted, isOptical, partitions, keys, assignment.AssignedLetters, assignment.PreserveOriginalSelfTag, targetIndex, records);
+        SystemVolumeService.InvalidateDriveSpaceCache(null);
+
+        message = $"Switched booted OS volume to {mountPath} as C:\\ (other drives preserved with backup letters).";
+        LogMessage(LogLevel.Info, message);
+        return true;
+    }
+
+    private static void PersistCentralRecordsOnly(List<DriveRecord> records) {
+        if (_metadataPartition is not null) {
+            SaveRegistry(_metadataPartition, records);
+        }
+
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
+        List<string> mountPaths = new();
+        List<Partition> partitions = new();
+        List<bool> isOpticalList = new();
+        for (int i = 0; i < mounts.Count; i++) {
+            VfsMount m = mounts[i];
+            if (m.Partition is null) {
+                continue;
+            }
+            mountPaths.Add(m.MountPoint);
+            partitions.Add(m.Partition);
+            isOpticalList.Add(IsOpticalPartition(m.Partition));
+        }
+
+        bool[] mounted = new bool[mountPaths.Count];
+        ulong[] keys = new ulong[mountPaths.Count];
+        string[] letters = new string[mountPaths.Count];
+        bool[] preserve = new bool[mountPaths.Count];
+        for (int i = 0; i < mountPaths.Count; i++) {
+            mounted[i] = true;
+            keys[i] = GetPartitionIdentityKey(partitions[i]);
+            letters[i] = GetDriveLetterForMount(mountPaths[i]);
+        }
+
+        bool[] isOptical = isOpticalList.ToArray();
+        string?[] selfLetters = ReadSelfLetters(mountPaths, mounted, partitions, keys);
+        int bootedIndex = FindBootedOsVolumeIndex(mountPaths, mounted, isOptical, keys, selfLetters, _bootedOsVolumeKey);
+        if (bootedIndex >= 0) {
+            SaveCentralAndSelfMetadata(mountPaths, mounted, isOptical, partitions, keys, letters, preserve, bootedIndex, records);
         }
     }
 
@@ -246,6 +709,10 @@ public static class YVolumeManager {
     }
 
     public static void AssignDriveLetter(string driveName, string ntDevicePath) {
+        AssignDriveLetterInternal(driveName, ntDevicePath, persistImmediately: true);
+    }
+
+    private static void AssignDriveLetterInternal(string driveName, string ntDevicePath, bool persistImmediately) {
         if (!TryNormalizeDriveName(driveName, out string normalizedDriveName)) {
             throw new ArgumentException($"Drive name must contain 1 to {MaxDriveNameLength} ASCII letters.", nameof(driveName));
         }
@@ -280,7 +747,9 @@ public static class YVolumeManager {
         if (CurrentDrive.Length == 0) {
             SetCurrentDrive(normalizedDriveName);
         }
-        PersistDriveAssignment(normalizedDriveName, root);
+        if (persistImmediately) {
+            PersistDriveAssignment(normalizedDriveName, root);
+        }
     }
 
     public static bool TryGetVolumePath(char driveLetter, out string ntDevicePath) {
@@ -936,6 +1405,10 @@ public static class YVolumeManager {
     }
 
     public static bool IsMetadataPartition(Partition partition) {
+        if (DiskFormatter.IsMetadataGptPartition(partition)) {
+            return true;
+        }
+
         if (partition.BlockSize != 512 || partition.BlockCount < (ulong)RegistryCopySectors * RegistryCopies) {
             return false;
         }
@@ -1545,8 +2018,23 @@ public sealed class SystemVolumeService : ISystemVolumeService {
     private static readonly Queue<string> _pendingFallbackScans = new();
     private static readonly HashSet<string> _queuedFallbackDrives = new(StringComparer.OrdinalIgnoreCase);
     private static bool _fallbackScanScheduled;
+    private string? _preferredSystemDriveRoot;
 
     public bool HasSystemVolume => SystemDriveRoot is not null;
+
+    public void SetPreferredSystemDrive(string? driveRoot) {
+        if (string.IsNullOrWhiteSpace(driveRoot)) {
+            _preferredSystemDriveRoot = null;
+            return;
+        }
+
+        string trimmed = driveRoot.Trim().Replace('/', '\\');
+        if (trimmed.Length > 0 && char.IsLetter(trimmed[0])) {
+            _preferredSystemDriveRoot = $"{char.ToUpperInvariant(trimmed[0])}:\\";
+        } else {
+            _preferredSystemDriveRoot = null;
+        }
+    }
 
     public bool IsSystemVolumeReadOnly {
         get {
@@ -1558,6 +2046,13 @@ public sealed class SystemVolumeService : ISystemVolumeService {
     public string? SystemDriveRoot {
         get {
             IReadOnlyDictionary<string, string> drives = YVolumeManager.GetDrives();
+            if (!string.IsNullOrWhiteSpace(_preferredSystemDriveRoot)) {
+                string prefLetter = _preferredSystemDriveRoot.Substring(0, 1);
+                if (YVolumeManager.TryGetVolumePath(prefLetter, out _)) {
+                    return _preferredSystemDriveRoot;
+                }
+            }
+
             if (YVolumeManager.TryGetVolumePath("C", out string cMount)
                 && !YVolumeManager.IsMountReadOnly(cMount)
                 && HasSystemInstallationOnMount(cMount)) {

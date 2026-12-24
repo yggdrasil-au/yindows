@@ -44,8 +44,12 @@ flowchart LR
 1. **Step 1 — Welcome & Environment Check**:
    - Displays active `BootEnvironmentInfo` mode (`LiveVolatile` / `LiveWithExistingInstall`), detected on-disk installs, and embedded `ILiveAssetProvider` asset count.
 2. **Step 2 — Target Disk or Existing Volume Choice**:
-   - **Option A — Install onto existing writable FAT volume** (recommending `C:\`; existing installs require explicitly toggling **Overwrite existing Yindows installation**).
-   - **Option B — Prepare & format a raw/unmounted physical disk** (calls `KernelDiskManagementService.PrepareAndFormatDisk` after typing `FORMAT`: initializes `YVMETA01` metadata + FAT data partition, assigns `C:\` when available or next free letter, invalidates space cache).
+   - **Option A — Clean Format & Bootable GPT Layout (Recommended, `"FORMAT"` confirmation)**: Wipes/recreates a Windows 10-style 4-partition GPT disk layout (`DiskFormatter.TryCreateWindows10BootableLayout`):
+     1. **EFI System Partition (`ESP`)**: FAT32 `SYSTEM` (`100 MiB` on >=1 GiB disks / `64 MiB` on 256 MiB–1 GiB), holding `/EFI/BOOT/BOOTX64.EFI`, `/boot/limine/limine-bios.sys`, `/boot/yggdrasilKernel.elf`, and `limine.conf` (`cmdline: yggdrasil.boot=installed yggdrasil.root=<VolumeKey>`).
+     2. **BIOS Boot Partition**: `1 MiB` (`21686148-...`) receiving Limine stage 2 (`Bootloader/limine-bios-hdd.bin` embedded resource) alongside LBA 0 MBR patching via `LimineBiosBootPatcher`.
+     3. **Yggdrasil Metadata Partition**: `100 MiB` (or `16 MiB` compact) `YVMETA01` A/B ring storage.
+     4. **Data Partition (`C:\`)**: FAT32 `YGGDRASIL` preset with `SELF|C|<VolumeKey>` so standalone boots always claim `C:\`.
+   - **Option B — In-Place File Refresh (Optional)**: Keeps the existing partition table and updates OS files/config when **Overwrite existing Yindows files** is toggled.
 3. **Step 3 — Initial System Configuration**:
    - Optional local admin username (default `admin`; leave blank for `SYSTEM`-only) and optional password, toggles for deploying embedded assets (`ILiveAssetProvider`), seeding default registry/account hives (`system.reg.a`/`.b` and `accounts.reg.a`/`.b`), `12-hour` / `24-hour` clock format, and inherited timezone.
 4. **Step 4 — Summary, Logs & Completion**:
@@ -53,7 +57,11 @@ flowchart LR
 
 ---
 
-## 3. Standalone Bootloader Roadmap
+## 3. Multi-Target Boot Selection & Standalone Bootloader Roadmap
 
-- **Phase A (OS Volume Installer)**: Install OS files, assets, registry, and `Yindows\install.meta` to user-chosen `C:` from the Live ISO. Booting the ISO sees `LiveWithExistingInstall` and mounts the installed `C:` with persistent configuration and user accounts.
-- **Phase B (Standalone Disk Boot — ISO-Free VM Booting)**: Reserve an EFI System Partition (FAT32 `/EFI/BOOT/BOOTX64.EFI` + `limine.conf` with `cmdline: yggdrasil.boot=installed` + `yggdrasilKernel.elf`) during **Option B** disk preparation so VMs (QEMU OVMF & VirtualBox EFI) boot directly from `Fat.C.img` / `Fat.C.vhd` with no ISO attached.
+- **Phase A (OS Volume Installer & Multi-Target Boot Manager — Implemented)**:
+  - Install OS files, assets, registry, and `Yindows\install.meta` to user-chosen `C:` from the Live ISO.
+  - `IBootEnvironmentService.DiscoverBootEntries()` enumerates installed Yggdrasil volumes (`installed:<letter>`), Live CD media (`live`), `PreOs Recovery Shell` (`preos`), and preview-only external Windows/Linux OS partitions (`foreign-win:*` / `foreign-linux:*`).
+  - **Default Priority**: Automatically defaults to the **Installed Yggdrasil OS** over the **Live CD** unless overridden via `HKLM\Boot\DefaultEntryId` (`os boot default <id|auto>` or GUI **Set Default**).
+  - Accessible both at startup (`BootMenuController`), via PreOS `os boot [cli | gui | list | default <idx|id|auto> | <idx|id>]`, and via the full-screen graphical `BootMenuView`.
+- **Phase B (Standalone Disk Boot & External OS Chainloading — Planned)**: Reserve an EFI System Partition (FAT32 `/EFI/BOOT/BOOTX64.EFI` + `limine.conf` with `cmdline: yggdrasil.boot=installed` + `yggdrasilKernel.elf`) during **Option B** disk preparation so VMs (QEMU OVMF & VirtualBox EFI) boot directly from `Fat.C.img` / `Fat.C.vhd` with no ISO attached, and chainload detected external operating systems.

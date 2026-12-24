@@ -40,6 +40,8 @@ public sealed class LoginScreenView : IUiScreen {
     private int _selectedIndex;
     private int _scrollOffset;
     private bool _capsLockActive;
+    private bool _caretVisible = true;
+    private DateTime _lastTypingTime = DateTime.MinValue;
     private string _errorMessage = string.Empty;
     private LoginHitTarget _hoveredTarget = LoginHitTarget.None;
     private int _hoveredAccountVisibleIndex = -1;
@@ -70,6 +72,8 @@ public sealed class LoginScreenView : IUiScreen {
         _passwordBuffer.Clear();
         _errorMessage = string.Empty;
         _capsLockActive = false;
+        _caretVisible = true;
+        _lastTypingTime = DateTime.MinValue;
         _hoveredTarget = LoginHitTarget.None;
         _hoveredAccountVisibleIndex = -1;
 
@@ -185,6 +189,8 @@ public sealed class LoginScreenView : IUiScreen {
                     if (selectedAccount.HasPassword && _passwordBuffer.Length > 0) {
                         _passwordBuffer.Remove(_passwordBuffer.Length - 1, 1);
                         _errorMessage = string.Empty;
+                        _lastTypingTime = localNow;
+                        _caretVisible = true;
                         _compositor?.Invalidate(layout.PasswordBoxRect);
                         _compositor?.Invalidate(layout.ErrorTextRect);
                     }
@@ -196,10 +202,26 @@ public sealed class LoginScreenView : IUiScreen {
                         _passwordBuffer.Length < MaxPasswordLength) {
                         _passwordBuffer.Append(key.KeyChar);
                         _errorMessage = string.Empty;
+                        _lastTypingTime = localNow;
+                        _caretVisible = true;
                         _compositor?.Invalidate(layout.PasswordBoxRect);
                         _compositor?.Invalidate(layout.ErrorTextRect);
                     }
                     break;
+            }
+        }
+
+        if (selectedAccount.HasPassword) {
+            bool nextCaretVisible;
+            if (_lastTypingTime != DateTime.MinValue && Math.Abs((localNow - _lastTypingTime).TotalMilliseconds) < 500.0) {
+                nextCaretVisible = true;
+            } else {
+                long period = localNow.Ticks / (TimeSpan.TicksPerMillisecond * 530L);
+                nextCaretVisible = (period & 1L) == 0L;
+            }
+            if (nextCaretVisible != _caretVisible) {
+                _caretVisible = nextCaretVisible;
+                _compositor?.Invalidate(layout.PasswordInputRect);
             }
         }
 
@@ -311,6 +333,7 @@ public sealed class LoginScreenView : IUiScreen {
             int textX = layout.PasswordInputRect.X + padX;
             int maxTextWidth = Math.Max(32, layout.PasswordInputRect.Width - padX * 2);
 
+            string? drawnMasked = null;
             if (_passwordBuffer.Length == 0) {
                 compositor.DrawText(
                     "Password",
@@ -320,14 +343,24 @@ public sealed class LoginScreenView : IUiScreen {
                     FallbackAssets.TextMutedArgb
                 );
             } else {
-                string masked = BuildClippedMask(compositor, _passwordBuffer.Length, layout.ControlFontSize, maxTextWidth);
+                drawnMasked = BuildClippedMask(compositor, _passwordBuffer.Length, layout.ControlFontSize, maxTextWidth);
                 compositor.DrawText(
-                    masked,
+                    drawnMasked,
                     textX,
                     textY,
                     layout.ControlFontSize,
                     FallbackAssets.TextPrimaryArgb
                 );
+            }
+
+            if (_caretVisible) {
+                int caretX = drawnMasked is null
+                    ? textX
+                    : Math.Min(layout.PasswordInputRect.Right - padX, textX + compositor.MeasureTextWidth(drawnMasked, layout.ControlFontSize) + 2);
+                int caretW = Math.Max(2, UiScaling.Scale(2, layout.ScalePercent));
+                int caretH = Math.Min(layout.PasswordInputRect.Height - 6, Math.Max(textHeight, UiScaling.Scale(18, layout.ScalePercent)));
+                int caretY = layout.PasswordInputRect.Y + Math.Max(3, (layout.PasswordInputRect.Height - caretH) / 2);
+                compositor.FillRect(new UiRect(caretX, caretY, caretW, caretH), FallbackAssets.TextPrimaryArgb);
             }
 
             if (_capsLockActive) {
@@ -526,6 +559,8 @@ public sealed class LoginScreenView : IUiScreen {
         EnsureSelectionVisible();
         _passwordBuffer.Clear();
         _errorMessage = string.Empty;
+        _caretVisible = true;
+        _lastTypingTime = DateTime.MinValue;
         _compositor?.Invalidate(layout.AccountListRect);
         _compositor?.Invalidate(layout.CenterCardRect);
     }

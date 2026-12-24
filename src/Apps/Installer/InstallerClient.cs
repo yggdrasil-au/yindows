@@ -58,6 +58,8 @@ public sealed class InstallerClient : IWindowClient {
         RefreshTargets,
         SelectTargetRow,
         ToggleOverwrite,
+        ModeCleanInstall,
+        ModeInPlaceUpdate,
         FocusFormatInput,
         FocusUserInput,
         FocusPassInput,
@@ -94,6 +96,7 @@ public sealed class InstallerClient : IWindowClient {
     private InstallTargetInfo[] _targets = Array.Empty<InstallTargetInfo>();
     private int _selectedTargetIndex = -1;
     private bool _overwriteExisting;
+    private bool _cleanFormatDisk;
     private string _formatConfirmText = string.Empty;
 
     private string _adminUsername = "admin";
@@ -219,23 +222,47 @@ public sealed class InstallerClient : IWindowClient {
     // //
     /* :: :: Step State & Actions :: START :: */
 
+    internal IReadOnlyList<UiRect> GetActiveControlRects() {
+        List<UiRect> rects = new(_controls.Count);
+        for (int index = 0; index < _controls.Count; index++) {
+            rects.Add(_controls[index].Rect);
+        }
+        return rects;
+    }
+
     private void RefreshTargets() {
         _targets = _installer.DiscoverTargets();
-        _selectedTargetIndex = -1;
+        int initialIndex = -1;
         for (int index = 0; index < _targets.Length; index++) {
             if (_targets[index].IsRecommended) {
-                _selectedTargetIndex = index;
+                initialIndex = index;
                 break;
             }
         }
-        if (_selectedTargetIndex < 0 && _targets.Length > 0) {
-            _selectedTargetIndex = 0;
+        if (initialIndex < 0 && _targets.Length > 0) {
+            initialIndex = 0;
         }
-        _overwriteExisting = false;
-        _formatConfirmText = string.Empty;
+        if (initialIndex >= 0) {
+            SelectTargetAt(initialIndex);
+        } else {
+            _selectedTargetIndex = -1;
+            _overwriteExisting = false;
+            _cleanFormatDisk = false;
+            _formatConfirmText = string.Empty;
+        }
         _statusMessage = _targets.Length == 0
             ? "No writable volumes or eligible disks found."
             : string.Empty;
+    }
+
+    private void SelectTargetAt(int index) {
+        _selectedTargetIndex = Math.Clamp(index, 0, Math.Max(0, _targets.Length - 1));
+        InstallTargetInfo selected = _targets[_selectedTargetIndex];
+        _cleanFormatDisk = selected.RequiresFormat || selected.DiskIndex.HasValue;
+        _overwriteExisting = _cleanFormatDisk;
+        _formatConfirmText = string.Empty;
+        _focusedField = RequiresFormatConfirmation(selected) ? 0 : -1;
+        _statusMessage = string.Empty;
     }
 
     private InstallTargetInfo? SelectedTarget =>
@@ -243,12 +270,15 @@ public sealed class InstallerClient : IWindowClient {
             ? _targets[_selectedTargetIndex]
             : null;
 
+    private bool RequiresFormatConfirmation(InstallTargetInfo target) =>
+        target.RequiresFormat || (_cleanFormatDisk && target.DiskIndex.HasValue);
+
     private bool CanAdvanceFromTargetStep() {
         InstallTargetInfo? target = SelectedTarget;
         if (target is null) {
             return false;
         }
-        if (target.RequiresFormat) {
+        if (RequiresFormatConfirmation(target)) {
             return string.Equals(_formatConfirmText.Trim(), "FORMAT", StringComparison.Ordinal);
         }
         if (target.HasExistingInstall) {
@@ -294,17 +324,31 @@ public sealed class InstallerClient : IWindowClient {
 
             case ControlKind.SelectTargetRow:
                 if (control.Index >= 0 && control.Index < _targets.Length) {
-                    _selectedTargetIndex = control.Index;
-                    _overwriteExisting = false;
-                    _formatConfirmText = string.Empty;
-                    _focusedField = _targets[control.Index].RequiresFormat ? 0 : -1;
-                    _statusMessage = string.Empty;
+                    SelectTargetAt(control.Index);
                     _host?.Invalidate();
                 }
                 break;
 
             case ControlKind.ToggleOverwrite:
-                _overwriteExisting = !_overwriteExisting;
+                if (!_cleanFormatDisk) {
+                    _overwriteExisting = !_overwriteExisting;
+                    _host?.Invalidate();
+                }
+                break;
+
+            case ControlKind.ModeCleanInstall:
+                _cleanFormatDisk = true;
+                _overwriteExisting = true;
+                _formatConfirmText = string.Empty;
+                _focusedField = 0;
+                _host?.Invalidate();
+                break;
+
+            case ControlKind.ModeInPlaceUpdate:
+                _cleanFormatDisk = false;
+                _overwriteExisting = false;
+                _formatConfirmText = string.Empty;
+                _focusedField = -1;
                 _host?.Invalidate();
                 break;
 
@@ -385,7 +429,8 @@ public sealed class InstallerClient : IWindowClient {
             InitialPassword: _adminPassword,
             TimezoneId: _timeService.CurrentTimeZoneId,
             Use24HourTime: _use24Hour,
-            OverwriteExisting: _overwriteExisting);
+            OverwriteExisting: _overwriteExisting,
+            CleanFormatDisk: target.RequiresFormat || (_cleanFormatDisk && target.DiskIndex.HasValue));
 
         _lastResult = _installer.Install(request);
         _logScrollOffset = 0;
@@ -401,17 +446,13 @@ public sealed class InstallerClient : IWindowClient {
             UiKeyPress key = keys[index];
 
             if (_step == WizardStep.SelectTarget && key.Key == ConsoleKey.UpArrow && _targets.Length > 0) {
-                _selectedTargetIndex = Math.Max(0, _selectedTargetIndex - 1);
-                _overwriteExisting = false;
-                _formatConfirmText = string.Empty;
+                SelectTargetAt(Math.Max(0, _selectedTargetIndex - 1));
                 dirty = true;
                 continue;
             }
 
             if (_step == WizardStep.SelectTarget && key.Key == ConsoleKey.DownArrow && _targets.Length > 0) {
-                _selectedTargetIndex = Math.Min(_targets.Length - 1, Math.Max(0, _selectedTargetIndex + 1));
-                _overwriteExisting = false;
-                _formatConfirmText = string.Empty;
+                SelectTargetAt(Math.Min(_targets.Length - 1, Math.Max(0, _selectedTargetIndex + 1)));
                 dirty = true;
                 continue;
             }
@@ -437,7 +478,7 @@ public sealed class InstallerClient : IWindowClient {
                 }
             }
 
-            if (_step == WizardStep.SelectTarget && SelectedTarget?.RequiresFormat == true) {
+            if (_step == WizardStep.SelectTarget && SelectedTarget is not null && RequiresFormatConfirmation(SelectedTarget)) {
                 if (key.Key == ConsoleKey.Backspace && _formatConfirmText.Length > 0) {
                     _formatConfirmText = _formatConfirmText.Substring(0, _formatConfirmText.Length - 1);
                     dirty = true;
@@ -523,16 +564,34 @@ public sealed class InstallerClient : IWindowClient {
                     Enabled: CanAdvanceFromTargetStep()));
 
                 int contentTop = _clientBounds.Y + headerH;
-                int rowY = contentTop + Scale(38, scale);
+                int rowY = contentTop + Scale(34, scale);
                 int rowH = Scale(42, scale);
                 int rowGap = Scale(6, scale);
                 int rowW = Math.Max(120, _clientBounds.Width - pad * 2);
                 int footerTop = Math.Max(_clientBounds.Y + headerH, _clientBounds.Bottom - footerH);
-                int reservedBottom = SelectedTarget?.HasExistingInstall == true || SelectedTarget?.RequiresFormat == true
-                    ? Scale(76, scale)
-                    : Scale(12, scale);
 
-                int maxListBottom = footerTop - reservedBottom;
+                InstallTargetInfo? selected = SelectedTarget;
+                bool hasModeRow = selected is not null && !selected.RequiresFormat && selected.DiskIndex.HasValue;
+                bool showFormatBox = selected is not null && RequiresFormatConfirmation(selected);
+                bool showOverwriteToggle = selected is not null && !showFormatBox && selected.HasExistingInstall;
+
+                int confirmH = Scale(28, scale);
+                int confirmY = footerTop - Scale(10, scale) - confirmH;
+                int warnH = Scale(20, scale);
+                int warnY = confirmY - Scale(4, scale) - warnH;
+                int modeH = Scale(28, scale);
+                int modeAnchorTop = showFormatBox ? warnY : (showOverwriteToggle ? confirmY : footerTop);
+                int modeY = modeAnchorTop - Scale(8, scale) - modeH;
+
+                int bottomSectionTop = hasModeRow
+                    ? modeY
+                    : showFormatBox
+                        ? warnY
+                        : showOverwriteToggle
+                            ? confirmY
+                            : footerTop;
+                int maxListBottom = bottomSectionTop - Scale(8, scale);
+
                 for (int index = 0; index < _targets.Length; index++) {
                     if (rowY + rowH > maxListBottom) {
                         break;
@@ -544,21 +603,31 @@ public sealed class InstallerClient : IWindowClient {
                     rowY += rowH + rowGap;
                 }
 
-                InstallTargetInfo? selected = SelectedTarget;
-                if (selected is not null) {
-                    int actionY = footerTop - Scale(56, scale);
-                    if (selected.RequiresFormat) {
-                        int inputW = Math.Min(Scale(200, scale), Math.Max(100, rowW - Scale(190, scale)));
-                        _controls.Add(new UiControl(
-                            new UiRect(_clientBounds.X + pad + Scale(180, scale), actionY + Scale(12, scale), inputW, Scale(28, scale)),
-                            ControlKind.FocusFormatInput,
-                            0));
-                    } else if (selected.HasExistingInstall) {
-                        _controls.Add(new UiControl(
-                            new UiRect(_clientBounds.X + pad, actionY + Scale(6, scale), Math.Min(rowW, Scale(340, scale)), Scale(30, scale)),
-                            ControlKind.ToggleOverwrite,
-                            0));
-                    }
+                if (hasModeRow) {
+                    int modeGap = Scale(8, scale);
+                    int modeBtnW = Math.Max(80, (rowW - modeGap) / 2);
+                    _controls.Add(new UiControl(
+                        new UiRect(_clientBounds.X + pad, modeY, modeBtnW, modeH),
+                        ControlKind.ModeCleanInstall,
+                        0));
+                    _controls.Add(new UiControl(
+                        new UiRect(_clientBounds.X + pad + modeBtnW + modeGap, modeY, rowW - modeBtnW - modeGap, modeH),
+                        ControlKind.ModeInPlaceUpdate,
+                        1));
+                }
+
+                if (showFormatBox) {
+                    int labelW = Scale(116, scale);
+                    int inputW = Math.Min(Scale(200, scale), Math.Max(90, rowW - labelW));
+                    _controls.Add(new UiControl(
+                        new UiRect(_clientBounds.X + pad + labelW, confirmY, inputW, confirmH),
+                        ControlKind.FocusFormatInput,
+                        0));
+                } else if (showOverwriteToggle) {
+                    _controls.Add(new UiControl(
+                        new UiRect(_clientBounds.X + pad, confirmY, Math.Min(rowW, Scale(420, scale)), confirmH),
+                        ControlKind.ToggleOverwrite,
+                        0));
                 }
                 break;
             }
@@ -781,19 +850,35 @@ public sealed class InstallerClient : IWindowClient {
 
                 compositor.DrawText(line1, control.Rect.X + Scale(8, scale), control.Rect.Y + Scale(5, scale), bodyFont, TextPrimaryArgb);
                 compositor.DrawText(line2, control.Rect.X + Scale(8, scale), control.Rect.Y + Scale(22, scale), bodyFont, TextSecondaryArgb);
+            } else if (control.Kind == ControlKind.ModeCleanInstall) {
+                DrawButton(compositor, control.Rect, "Clean Install (Format + Boot)", bodyFont, isPrimary: _cleanFormatDisk, _hoveredControlIndex == index, enabled: true);
+            } else if (control.Kind == ControlKind.ModeInPlaceUpdate) {
+                DrawButton(compositor, control.Rect, "Update Files Only (Keep Disk)", bodyFont, isPrimary: !_cleanFormatDisk, _hoveredControlIndex == index, enabled: true);
             } else if (control.Kind == ControlKind.ToggleOverwrite) {
-                DrawCheckBox(compositor, control.Rect, bodyFont, _overwriteExisting, "Overwrite existing Yindows installation", _hoveredControlIndex == index);
+                DrawCheckBox(compositor, control.Rect, bodyFont, _overwriteExisting, "Confirm overwriting existing Yindows files (keeps partitions)", _hoveredControlIndex == index);
             } else if (control.Kind == ControlKind.FocusFormatInput) {
-                UiRect warnRect = new(contentRect.X + pad, control.Rect.Y - Scale(16, scale), maxW, Scale(16, scale));
+                int warnH = Scale(20, scale);
+                UiRect warnRect = new(contentRect.X + pad, control.Rect.Y - Scale(4, scale) - warnH, maxW, warnH);
                 compositor.FillRect(warnRect, WarningFillArgb);
+                compositor.DrawRectOutline(warnRect, WarningBorderArgb, 1);
+                string diskNote = SelectedTarget?.DiskIndex is int idx
+                    ? $"WARNING: Clean install formats Disk {idx} (erases all existing files/partitions)."
+                    : "WARNING: Formatting permanently erases this disk.";
+                int warnTextH = compositor.MeasureTextHeight(bodyFont);
                 compositor.DrawText(
-                    ClipText(compositor, "WARNING: Formatting permanently erases this disk!", bodyFont, maxW - 8),
-                    warnRect.X + 4,
-                    warnRect.Y + 1,
+                    ClipText(compositor, diskNote, bodyFont, Math.Max(40, maxW - 10)),
+                    warnRect.X + 5,
+                    warnRect.Y + Math.Max(1, (warnH - warnTextH) / 2),
                     bodyFont,
                     TextPrimaryArgb);
 
-                compositor.DrawText("Type FORMAT:", bodyFont, contentRect.X + pad, control.Rect.Y + Scale(6, scale), TextPrimaryArgb);
+                int labelTextH = compositor.MeasureTextHeight(bodyFont);
+                compositor.DrawText(
+                    "Type FORMAT:",
+                    contentRect.X + pad,
+                    control.Rect.Y + Math.Max(2, (control.Rect.Height - labelTextH) / 2),
+                    bodyFont,
+                    TextPrimaryArgb);
                 DrawTextBox(compositor, control.Rect, _formatConfirmText, bodyFont, focused: _focusedField == 0, mask: false);
             }
         }
@@ -815,12 +900,12 @@ public sealed class InstallerClient : IWindowClient {
             UiControl control = _controls[index];
             switch (control.Kind) {
                 case ControlKind.FocusUserInput:
-                    compositor.DrawText("Admin Username (optional):", bodyFont, contentRect.X + pad, control.Rect.Y + Scale(6, scale), _createConfig ? TextPrimaryArgb : TextMutedArgb);
+                    compositor.DrawText("Admin Username (optional):", contentRect.X + pad, control.Rect.Y + Scale(6, scale), bodyFont, _createConfig ? TextPrimaryArgb : TextMutedArgb);
                     DrawTextBox(compositor, control.Rect, _adminUsername, bodyFont, focused: _createConfig && _focusedField == 0, mask: false);
                     break;
 
                 case ControlKind.FocusPassInput:
-                    compositor.DrawText("Password (optional):", bodyFont, contentRect.X + pad, control.Rect.Y + Scale(6, scale), _createConfig ? TextPrimaryArgb : TextMutedArgb);
+                    compositor.DrawText("Password (optional):", contentRect.X + pad, control.Rect.Y + Scale(6, scale), bodyFont, _createConfig ? TextPrimaryArgb : TextMutedArgb);
                     DrawTextBox(compositor, control.Rect, _adminPassword, bodyFont, focused: _createConfig && _focusedField == 1, mask: true);
                     break;
 
@@ -872,7 +957,7 @@ public sealed class InstallerClient : IWindowClient {
         compositor.DrawText(ClipText(compositor, summary, bodyFont, Math.Max(60, banner.Width - Scale(20, scale))), banner.X + Scale(10, scale), banner.Y + Scale(29, scale), bodyFont, TextPrimaryArgb);
 
         int logBarY = contentRect.Y + Scale(76, scale);
-        compositor.DrawText("Install Log:", bodyFont, contentRect.X + pad, logBarY + Scale(4, scale), TextSecondaryArgb);
+        compositor.DrawText("Install Log:", contentRect.X + pad, logBarY + Scale(4, scale), bodyFont, TextSecondaryArgb);
 
         for (int index = 0; index < _controls.Count; index++) {
             UiControl control = _controls[index];

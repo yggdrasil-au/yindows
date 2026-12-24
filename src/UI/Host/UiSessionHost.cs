@@ -5,6 +5,7 @@ using yggdrasilKernel.Contracts.Boot;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
+using yggdrasilKernel.UI.BootMenu;
 using yggdrasilKernel.UI.Core;
 using yggdrasilKernel.UI.Desktop;
 using yggdrasilKernel.UI.LockScreen;
@@ -17,6 +18,7 @@ public sealed class UiSessionHost : IUiSessionHost {
 
     private enum ScreenKind {
         None,
+        BootMenu,
         LockScreen,
         LoginScreen,
         Desktop,
@@ -39,6 +41,7 @@ public sealed class UiSessionHost : IUiSessionHost {
     private readonly IRegistryService? _registryService;
     private readonly IDisplayModeController? _displayModeController;
     private readonly IBootEnvironmentService? _bootEnvironment;
+    private Action<BootEntry>? _onApplyBootTarget;
 
     private IUiScreen? _activeScreen;
     private DesktopView? _desktopView;
@@ -64,7 +67,8 @@ public sealed class UiSessionHost : IUiSessionHost {
         Action? onDisplayRefresh = null,
         IRegistryService? registryService = null,
         IDisplayModeController? displayModeController = null,
-        IBootEnvironmentService? bootEnvironment = null
+        IBootEnvironmentService? bootEnvironment = null,
+        Action<BootEntry>? onApplyBootTarget = null
     ) {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _inputService = inputService ?? throw new ArgumentNullException(nameof(inputService));
@@ -79,6 +83,11 @@ public sealed class UiSessionHost : IUiSessionHost {
         _registryService = registryService;
         _displayModeController = displayModeController;
         _bootEnvironment = bootEnvironment;
+        _onApplyBootTarget = onApplyBootTarget;
+    }
+
+    public void SetBootTargetHandler(Action<BootEntry>? handler) {
+        _onApplyBootTarget = handler;
     }
 
     /* :: :: Constructor :: END :: */
@@ -104,6 +113,23 @@ public sealed class UiSessionHost : IUiSessionHost {
         _lastMouseX = -1;
         _lastMouseY = -1;
         SwitchToScreen(ScreenKind.LockScreen);
+    }
+
+    public void StartBootMenu() {
+        _log?.Info("UiSessionHost", "Starting graphical Boot Manager screen.");
+        _compositor.BindDisplay();
+        SyncDisplayScaleFromRegistry();
+        _inputService.ConfigureBounds(_compositor.Width, _compositor.Height);
+        UpdateWindowWorkArea();
+
+        if (!_assetsLoadedForSession) {
+            LoadSharedChromeAssets();
+            _assetsLoadedForSession = true;
+        }
+
+        _lastMouseX = -1;
+        _lastMouseY = -1;
+        SwitchToScreen(ScreenKind.BootMenu);
     }
 
     public void StopSession() {
@@ -239,6 +265,7 @@ public sealed class UiSessionHost : IUiSessionHost {
         } else {
             _desktopView = null;
             nextScreen = targetKind switch {
+                ScreenKind.BootMenu when _bootEnvironment is not null => new BootMenuView(_bootEnvironment, HandleBootTargetApplied, _log),
                 ScreenKind.LockScreen => new LockScreenView(_assetService, _log, _timeService),
                 ScreenKind.LoginScreen => new LoginScreenView(_accountService, _sessionManager, _assetService, _log),
                 _ => throw new ArgumentOutOfRangeException(nameof(targetKind), "Unknown UI screen kind."),
@@ -286,6 +313,13 @@ public sealed class UiSessionHost : IUiSessionHost {
             DesktopLayout layout = DesktopLayout.Create(_compositor.Width, _compositor.Height, _compositor.ScalePercent);
             _compositor.Invalidate(layout.TaskbarRect);
         }
+    }
+
+    private void HandleBootTargetApplied(BootEntry entry) {
+        _onApplyBootTarget?.Invoke(entry);
+        SyncDisplayScaleFromRegistry();
+        LoadSharedChromeAssets();
+        _assetsLoadedForSession = true;
     }
 
     private void SyncDisplayScaleFromRegistry() {

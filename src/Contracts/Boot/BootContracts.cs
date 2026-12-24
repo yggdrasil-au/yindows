@@ -19,6 +19,7 @@ public enum DisplayOwnerMode {
 public enum PreOsAction {
     None,
     LaunchGraphicalOs,
+    OpenGraphicalBootMenu,
     Shutdown,
 }
 
@@ -299,6 +300,7 @@ public interface IPreOsHost {
 
 public interface IUiSessionHost {
     void StartSession();
+    void StartBootMenu();
     void StopSession();
     UiHostAction Step();
 }

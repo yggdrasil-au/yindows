@@ -181,9 +181,37 @@ public sealed record BootEnvironmentInfo(
     int EmbeddedAssetCount
 );
 
+public enum BootEntryKind {
+    YggdrasilInstalled = 0,
+    YggdrasilLive = 1,
+    PreOsShell = 2,
+    ForeignWindows = 3,
+    ForeignLinux = 4,
+    BootablePreOsOnly = 5,
+}
+
+public sealed record BootEntry(
+    string Id,
+    string Title,
+    string Description,
+    BootEntryKind Kind,
+    string? DriveRoot,
+    bool IsBootable,
+    bool IsDefault,
+    bool HasOs = true,
+    bool HasPreOs = true,
+    bool HasBootloader = false,
+    string BootloaderInfo = ""
+);
+
 public interface IBootEnvironmentService {
     BootEnvironmentInfo GetInfo();
     void Refresh();
+    BootEntry? ActiveBootEntry { get; }
+    IReadOnlyList<BootEntry> DiscoverBootEntries();
+    BootEntry GetDefaultBootEntry();
+    bool TrySelectBootEntry(string entryId, out string message);
+    bool TrySetDefaultBootEntry(string? entryId, out string message);
 }
 
 public interface ILiveAssetProvider {

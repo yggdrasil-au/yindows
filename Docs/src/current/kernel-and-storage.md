@@ -26,18 +26,25 @@ Catch blocks throughout the kernel log failures via `IKernelLog.Error` instead o
 
 `src/Kernel/Storage/DiskFormatter.cs` handles MBR/GPT disk initialization, partition creation, FAT formatting, and sector-level disk wiping:
 
-- Only `fat` (`FatFilesystemType`) is registered and supported in Phase 1.
+- Both `fat` (`FatFilesystemType`) and `iso9660` (`Iso9660FileSystemType`, read-only optical Live CD media) are registered at boot.
 - Blank fixed disks `>= 1 GiB` receive a `204,800`-sector (`100 MiB`) raw metadata partition (`YVMETA01`, MBR type `0xDA`, GPT type `7E6D4A31-6E59-4D53-9A61-594D45544131`) starting at sector `2048`, followed by a `2048`-sector-aligned FAT32 data partition (`0x0C` / `BasicDataPartitionType`).
-- Disks under `1 GiB` are classified as removable and never receive a metadata partition.
+- **Windows 10-Style Bootable GPT Layout (`TryCreateWindows10BootableLayout`)**: Used by the OS Installer when clean-formatting a disk (`>= 256 MiB`, `"FORMAT"` confirmation required):
+  1. **EFI System Partition (`ESP`)**: `100 MiB` (`64 MiB` on compact disks), FAT32 `SYSTEM` holding Limine `BOOTX64.EFI`, `limine-bios.sys`, `yggdrasilKernel.elf`, and `limine.conf` (`cmdline: yggdrasil.boot=installed yggdrasil.root=<VolumeKey>`).
+  2. **BIOS Boot Partition**: `1 MiB` (`21686148-...`) receiving Limine stage 2 (`Bootloader/limine-bios-hdd.bin`) with LBA 0 patched via `LimineBiosBootPatcher`.
+  3. **Yggdrasil Metadata Partition**: `100 MiB` (`16 MiB` compact) `YVMETA01` A/B ring.
+  4. **Data Partition (`C:\`)**: FAT32 `YGGDRASIL` stamped with `SELF|C|<VolumeKey>`.
+- Disks under `1 GiB` are classified as removable and never receive a metadata partition during auto-initialization.
 
 ## Volume Management and Hybrid VFS (`YVolumeManager` / `YindowsIO`)
 
 `src/Kernel/Vfs/YindowsIO.cs` mounts FAT partitions under `/Device/HarddiskVolumeN` and maps Windows-style drive names (`C:`, `D:`, ..., up to two-letter names controlled by `YVolumeManager.MaxDriveNameLength`), Unix paths (`/Projects`), and NT paths.
 
-Persistent drive-letter assignments use hardware-independent `VolumeIdentity` (`src/Contracts/Kernel/VolumeIdentity.cs`) combining GPT Disk GUID or MBR NT Disk Signature + partition bounds + FAT Volume Serial/Label (never host controller/port names):
+Persistent drive-letter assignments are resolved via pure-C# `DriveLetterPolicy` (`src/Contracts/Kernel/DriveLetterPolicy.cs`) using hardware-independent `VolumeIdentity` (`src/Contracts/Kernel/VolumeIdentity.cs`) combining GPT Disk GUID or MBR NT Disk Signature + partition bounds + FAT Volume Serial/Label (never host controller/port names):
 
-1. The v3 raw `YVMETA01` metadata partition (`RegistryVersion = 3`, dual-copy header + records, pruning stale unmounted `StartSector == 0` entries and migrating legacy records cleanly across `.img` ↔ `.vhd` clones).
-2. `/.metaDisk` marker files on FAT volumes larger than `500 MiB`, or smaller FAT volumes on removable disks, stamped with a per-volume `SELF|<Letter>|<VolumeKey>` identity line.
+1. **Booted OS Drive Protection**: The active booted OS volume (matched via `yggdrasil.root=<hex16>` or primary installed drive) is **always** assigned `C:\`.
+2. **Centralized OS-drive `.metaDisk`**: The full persisted mapping table is stored centrally on the active OS drive's `C:\.metaDisk` (and `YVMETA01` partition when present). Secondary drives claiming `SELF|C|` receive a persistent backup letter (`D:`, `E:`, ...) stored only in `C:\.metaDisk`, leaving their own on-disk `SELF|C|` tag intact. Non-OS data volumes store only their compact `SELF|<Letter>|<VolumeKey>` identity line, and optical/ISO9660 mounts receive transient letters without polluting persisted records.
+3. Users can inspect, remove specific entries, or prune offline records via `os drives [list|remove|prune]` or `diskmanager meta [list|remove|prune]`.
+4. ESP, BIOS Boot, and `YVMETA01` Metadata partitions are kept hidden from normal drive letters.
 
 `SystemVolumeService` (`ISystemVolumeService`) resolves the writable system volume (`C:` first when it hosts an OS installation, then any writable OS install drive, then first writable mounted FAT volume), reports read-only or diskless states to `OS` services without writing to read-only mounts such as `Build\assets.seed.img`, and serves fast cached capacity lookups (`TryGetCachedDriveSpace` / `RequestDriveSpaceScan`):
 

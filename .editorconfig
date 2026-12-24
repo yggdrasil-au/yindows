@@ -25,3 +25,27 @@ resharper_suggest_var_or_type_built_in_types_highlighting = none
 
 # Redundant name qualifier Disabled
 resharper_redundant_name_qualifier_highlighting = none
+
+# .editorconfig
+resharper_redundant_nullable_directive_highlighting=none
+
+# ReSharper inspection (primary for ReSharper in VS Code)
+resharper_check_namespace_highlighting = none
+
+# Roslyn diagnostic (fallback / non-ReSharper)
+dotnet_diagnostic.IDE0130.severity = none
+
+resharper_redundant_overridden_member_highlighting = none
+
+dotnet_diagnostic.IDE0200.severity = none
+resharper_convert_closure_to_method_group_highlighting = none
+
+# ReSharper inspection
+resharper_use_collection_expression_highlighting = none
+
+# Roslyn style rule
+dotnet_style_prefer_collection_expression = never
+dotnet_diagnostic.IDE0028.severity = none
+dotnet_diagnostic.IDE0301.severity = none
+dotnet_diagnostic.IDE0057.severity = none
+

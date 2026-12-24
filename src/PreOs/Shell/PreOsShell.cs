@@ -9,6 +9,7 @@ using yggdrasilKernel.Contracts.Boot;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Kernel.Vfs;
+using yggdrasilKernel.PreOs.BootMenu;
 
 namespace yggdrasilKernel.PreOs.Shell;
 
@@ -32,6 +33,8 @@ public sealed class PreOsShell : IPreOsHost {
     private readonly IPowerShellEngine? _powerShellEngine;
     private readonly IBootEnvironmentService? _bootEnvironment;
     private readonly IOsInstallerService? _installerService;
+    private readonly BootMenuController? _bootMenu;
+    private readonly IDiskManagementService? _diskManagement;
 
     private bool _isActive;
     private bool _isDiskManagerMode;
@@ -52,7 +55,9 @@ public sealed class PreOsShell : IPreOsHost {
         IDisplayModeController? displayModeController = null,
         IPowerShellEngine? powerShellEngine = null,
         IBootEnvironmentService? bootEnvironment = null,
-        IOsInstallerService? installerService = null
+        IOsInstallerService? installerService = null,
+        BootMenuController? bootMenu = null,
+        IDiskManagementService? diskManagement = null
     ) {
         _log = log;
         _timeService = timeService;
@@ -65,6 +70,8 @@ public sealed class PreOsShell : IPreOsHost {
         _powerShellEngine = powerShellEngine;
         _bootEnvironment = bootEnvironment;
         _installerService = installerService;
+        _bootMenu = bootMenu;
+        _diskManagement = diskManagement;
     }
 
     /* :: :: Constructors :: END :: */
@@ -315,6 +322,13 @@ public sealed class PreOsShell : IPreOsHost {
                 ExecuteBootInfoCommand();
                 break;
 
+            case "boot":
+                return ExecuteBootCommand(arguments);
+
+            case "drives":
+                ExecutePersistedDrivesCommand(arguments);
+                break;
+
             case "install":
                 ExecuteInstallCommand(arguments);
                 break;
@@ -357,6 +371,8 @@ public sealed class PreOsShell : IPreOsHost {
         ShellOutput.WriteLine("  inspect <path>                              Inspect executable binary header");
         ShellOutput.WriteLine("  klog [count]                                Show recent kernel log entries");
         ShellOutput.WriteLine("  bootinfo                                    Show Live vs Installed boot mode status");
+        ShellOutput.WriteLine("  boot [cli|gui|list|drives|switch <id>|default <id|auto>]  Inspect/switch boot targets");
+        ShellOutput.WriteLine("  drives [list|remove <letter|key>|prune]     Manage centralized C:\\.metaDisk entries");
         ShellOutput.WriteLine("  install list                                List eligible install volumes and raw disks");
         ShellOutput.WriteLine("  install <drive:> [overwrite]                Install Yindows onto a writable volume");
         ShellOutput.WriteLine("  install disk <index> FORMAT                 Partition, format FAT, and install on disk");
@@ -872,6 +888,156 @@ public sealed class PreOsShell : IPreOsHost {
         ShellOutput.WriteLine(result.Success ? $"SUCCESS: {result.Summary}" : $"FAILED: {result.Summary}");
     }
 
+    private PreOsAction ExecuteBootCommand(string arguments) {
+        if (_bootEnvironment is null) {
+            ShellOutput.WriteLine("Boot environment service is unavailable.");
+            return PreOsAction.None;
+        }
+
+        string trimmed = arguments.Trim();
+        if (string.Equals(trimmed, "gui", StringComparison.OrdinalIgnoreCase)) {
+            _isOsMenuMode = false;
+            return PreOsAction.OpenGraphicalBootMenu;
+        }
+
+        if (trimmed.Length == 0 || string.Equals(trimmed, "cli", StringComparison.OrdinalIgnoreCase)) {
+            if (_bootMenu is null) {
+                ShellOutput.WriteLine("Interactive Boot Manager is unavailable; use 'os boot list' or 'os boot <idx|id>'.");
+                return PreOsAction.None;
+            }
+
+            BootTarget target = _bootMenu.Run(enableCountdown: false, allowGuiSwitch: true);
+            ShellOutput.RedrawAfterModeReturn();
+            if (_bootMenu.RequestedGuiBootMenu) {
+                _isOsMenuMode = false;
+                return PreOsAction.OpenGraphicalBootMenu;
+            }
+
+            if (target == BootTarget.GraphicalOs) {
+                _isOsMenuMode = false;
+                return PreOsAction.LaunchGraphicalOs;
+            }
+
+            return PreOsAction.None;
+        }
+
+        if (string.Equals(trimmed, "list", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "drives", StringComparison.OrdinalIgnoreCase)) {
+            PrintBootableDrivesAndEntries();
+            return PreOsAction.None;
+        }
+
+        if (trimmed.StartsWith("switch ", StringComparison.OrdinalIgnoreCase)) {
+            trimmed = trimmed.Substring(7).Trim();
+        }
+
+        if (trimmed.StartsWith("default", StringComparison.OrdinalIgnoreCase)) {
+            string targetArg = trimmed.Length > 7 ? trimmed.Substring(7).Trim() : string.Empty;
+            if (targetArg.Length == 0) {
+                BootEntry def = _bootEnvironment.GetDefaultBootEntry();
+                ShellOutput.WriteLine($"Default boot target: {def.Title} ({def.Id})");
+                return PreOsAction.None;
+            }
+
+            _bootEnvironment.TrySetDefaultBootEntry(targetArg, out string defaultMsg);
+            ShellOutput.WriteLine(defaultMsg);
+            return PreOsAction.None;
+        }
+
+        if (!_bootEnvironment.TrySelectBootEntry(trimmed, out string selectMsg)) {
+            ShellOutput.WriteLine(selectMsg);
+            return PreOsAction.None;
+        }
+
+        ShellOutput.WriteLine(selectMsg);
+        if (_bootEnvironment.ActiveBootEntry?.Kind == BootEntryKind.PreOsShell) {
+            return PreOsAction.None;
+        }
+
+        _isOsMenuMode = false;
+        return PreOsAction.LaunchGraphicalOs;
+    }
+
+    private void PrintBootableDrivesAndEntries() {
+        if (_diskManagement is not null) {
+            BootableDriveInfo[] drives = _diskManagement.DiscoverBootableDrives();
+            if (drives.Length > 0) {
+                ShellOutput.WriteLine("All Detected Drives (OS / PreOS / Bootloader):");
+                ShellOutput.WriteLine("Disk  Media      Table  Drive  OS                  PreOS  Bootloader");
+                ShellOutput.WriteLine("----  ---------  -----  -----  ------------------  -----  --------------------");
+                for (int i = 0; i < drives.Length; i++) {
+                    BootableDriveInfo d = drives[i];
+                    string drv = string.IsNullOrEmpty(d.DataDriveLetter) ? "-" : $"{d.DataDriveLetter}:\\";
+                    string osCol = d.HasOs ? d.OsLabel : "No";
+                    string preOsCol = d.HasPreOs ? "Yes" : "No";
+                    string bootCol = d.HasBootloader ? d.BootloaderLabel : "No";
+                    ShellOutput.WriteLine(
+                        $"{d.DiskIndex,-4}  {d.MediaType,-9}  {d.PartitionTable,-5}  {drv,-5}  {osCol,-18}  {preOsCol,-5}  {bootCol}");
+                }
+                ShellOutput.WriteLine();
+            }
+        }
+
+        if (_bootEnvironment is null) {
+            return;
+        }
+
+        IReadOnlyList<BootEntry> entries = _bootEnvironment.DiscoverBootEntries();
+        BootEntry? active = _bootEnvironment.ActiveBootEntry;
+        ShellOutput.WriteLine("Selectable Boot Targets:");
+        for (int index = 0; index < entries.Count; index++) {
+            BootEntry entry = entries[index];
+            string defTag = entry.IsDefault ? " [Default]" : string.Empty;
+            string actTag = active is not null && string.Equals(active.Id, entry.Id, StringComparison.OrdinalIgnoreCase) ? " [Active]" : string.Empty;
+            string extTag = entry.IsBootable ? string.Empty : " [External]";
+            ShellOutput.WriteLine($"  [{index + 1}] {entry.Id,-14} {entry.Title}{defTag}{actTag}{extTag}");
+            ShellOutput.WriteLine($"      OS={(entry.HasOs ? "Yes" : "No")}  PreOS={(entry.HasPreOs ? "Yes" : "No")}  Bootloader={(entry.HasBootloader ? entry.BootloaderInfo : "No")}");
+        }
+    }
+
+    private void ExecutePersistedDrivesCommand(string arguments) {
+        if (_diskManagement is null) {
+            ShellOutput.WriteLine("Disk management service is unavailable.");
+            return;
+        }
+
+        string trimmed = arguments.Trim();
+        if (trimmed.Length == 0 || string.Equals(trimmed, "list", StringComparison.OrdinalIgnoreCase)) {
+            PersistedDriveMapping[] mappings = _diskManagement.GetPersistedDriveMappings();
+            if (mappings.Length == 0) {
+                ShellOutput.WriteLine("No persisted drive entries found in central .metaDisk.");
+                return;
+            }
+
+            ShellOutput.WriteLine("Centralized OS-drive .metaDisk entries:");
+            ShellOutput.WriteLine("Letter  VolumeKey         StartSector   SectorCount   Status");
+            ShellOutput.WriteLine("------  ----------------  ------------  ------------  ----------------");
+            for (int i = 0; i < mappings.Length; i++) {
+                PersistedDriveMapping m = mappings[i];
+                string status = m.IsBootedOs ? "Online [Boot OS]" : (m.IsOnline ? "Online" : "Offline");
+                ShellOutput.WriteLine($"{m.Letter}:\\     {m.VolumeKey:X16}  {m.StartSector,-12}  {m.SectorCount,-12}  {status}");
+            }
+            return;
+        }
+
+        if (string.Equals(trimmed, "prune", StringComparison.OrdinalIgnoreCase)) {
+            _diskManagement.PruneOfflineDriveMappings(out string pruneMsg);
+            ShellOutput.WriteLine(pruneMsg);
+            return;
+        }
+
+        if (trimmed.StartsWith("remove ", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("del ", StringComparison.OrdinalIgnoreCase)) {
+            int sep = trimmed.IndexOf(' ');
+            string arg = trimmed.Substring(sep + 1).Trim();
+            _diskManagement.RemovePersistedDriveMapping(arg, out string rmMsg);
+            ShellOutput.WriteLine(rmMsg);
+            return;
+        }
+
+        ShellOutput.WriteLine("Usage: os drives [list | remove <letter|volumeKey> | prune]");
+    }
+
     private void ExecuteBootInfoCommand() {
         if (_bootEnvironment is null) {
             ShellOutput.WriteLine("Boot environment service is unavailable.");
@@ -880,7 +1046,11 @@ public sealed class PreOsShell : IPreOsHost {
 
         _bootEnvironment.Refresh();
         BootEnvironmentInfo info = _bootEnvironment.GetInfo();
+        BootEntry defaultEntry = _bootEnvironment.GetDefaultBootEntry();
+        BootEntry? activeEntry = _bootEnvironment.ActiveBootEntry;
         ShellOutput.WriteLine($"Boot Mode         : {info.Mode}");
+        ShellOutput.WriteLine($"Active Target     : {(activeEntry is not null ? $"{activeEntry.Title} ({activeEntry.Id})" : "(auto)")}");
+        ShellOutput.WriteLine($"Default Target    : {defaultEntry.Title} ({defaultEntry.Id})");
         ShellOutput.WriteLine($"Live Boot Media   : {(info.IsLiveBootMedia ? "Yes" : "No")}");
         ShellOutput.WriteLine($"Installed On Disk : {(info.HasInstalledOsOnDisk ? $"Yes ({info.InstalledSystemDriveRoot})" : "No")}");
         ShellOutput.WriteLine($"Kernel Cmdline    : {(string.IsNullOrEmpty(info.KernelCmdline) ? "(none)" : info.KernelCmdline)}");

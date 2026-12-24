@@ -148,17 +148,19 @@ public sealed class KernelServices {
             logger
         );
         ILiveAssetProvider liveAssetProvider = new EmbeddedLiveAssetProvider();
+        IDiskManagementService diskManagementService = new KernelDiskManagementService(
+            fileSystemService,
+            systemVolumeService,
+            logger
+        );
         IBootEnvironmentService bootEnvironmentService = new BootEnvironmentService(
             () => BootCommandLine.ReadKernelCommandLine(),
             systemVolumeService,
             fileSystemService,
             liveAssetProvider,
-            logger
-        );
-        IDiskManagementService diskManagementService = new KernelDiskManagementService(
-            fileSystemService,
-            systemVolumeService,
-            logger
+            logger,
+            registryService,
+            diskManagementService
         );
         IOsInstallerService installerService = new OsInstallerService(
             systemVolumeService,
@@ -265,7 +267,7 @@ public sealed class KernelServices {
             )
         );
 
-        BootMenuController bootMenu = new(clock, registryService, logger);
+        BootMenuController bootMenu = new(clock, registryService, logger, bootEnvironmentService);
         IPreOsHost preOsHost = new PreOsShell(
             logger,
             timeService,
@@ -277,7 +279,9 @@ public sealed class KernelServices {
             displayModeController,
             powerShellEngine,
             bootEnvironmentService,
-            installerService
+            installerService,
+            bootMenu,
+            diskManagementService
         );
         IUiSessionHost uiSessionHost = new UiSessionHost(
             compositor,

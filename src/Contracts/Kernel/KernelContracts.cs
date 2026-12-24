@@ -56,6 +56,7 @@ public interface ISystemVolumeService {
     void RequestDriveSpaceScan(string? driveRoot = null, bool forceRefresh = false);
     string ResolveToVfsPath(string path);
     string ToDisplayPath(string path);
+    void SetPreferredSystemDrive(string? driveRoot) { }
 }
 
 public interface IFileSystemService {
@@ -87,7 +88,40 @@ public sealed record PhysicalDiskInfo(
     string[] MountedDriveLetters,
     bool HasYindowsInstall);
 
+public sealed record BootableDriveInfo(
+    int DiskIndex,
+    string DeviceName,
+    string MediaType,
+    string PartitionTable,
+    string? DataDriveLetter,
+    bool HasOs,
+    string OsLabel,
+    bool HasPreOs,
+    bool HasBootloader,
+    string BootloaderLabel,
+    bool HasMetadataPartition,
+    ulong TotalBytes
+);
+
 public interface IDiskManagementService {
     PhysicalDiskInfo[] GetPhysicalDisks();
     bool PrepareAndFormatDisk(int diskIndex, out string? assignedDriveLetter, out string message);
+    bool PrepareAndFormatBootableDisk(int diskIndex, out string? assignedDriveLetter, out bool bootloaderInstalled, out string message) {
+        bootloaderInstalled = false;
+        return PrepareAndFormatDisk(diskIndex, out assignedDriveLetter, out message);
+    }
+    BootableDriveInfo[] DiscoverBootableDrives() => Array.Empty<BootableDriveInfo>();
+    PersistedDriveMapping[] GetPersistedDriveMappings() => Array.Empty<PersistedDriveMapping>();
+    bool RemovePersistedDriveMapping(string letterOrKey, out string message) {
+        message = "Drive mapping service is unavailable.";
+        return false;
+    }
+    int PruneOfflineDriveMappings(out string message) {
+        message = "Drive mapping service is unavailable.";
+        return 0;
+    }
+    bool SwitchBootedOsDrive(string driveRoot, out string message) {
+        message = "Drive switch service is unavailable.";
+        return false;
+    }
 }

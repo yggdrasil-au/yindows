@@ -11,9 +11,10 @@
 Because `Bootloader/limine.conf` sets `timeout: 0`, `src/PreOs/BootMenu/BootMenuController.cs` provides an in-kernel boot selection gate using wall-clock seconds from `IClock` (paced by `TimerManager.Wait(50)` when initialized):
 
 - Default timeout is `10` seconds (configurable via `HKLM\Boot\TimeoutSeconds` in `OsRegistry`).
-- Pressing `Enter` or `Spacebar` boots immediately into the graphical OS (`LockScreen`).
+- Lists discovered targets via `IBootEnvironmentService.DiscoverBootEntries()` (defaulting to **Installed Yggdrasil OS** over **Live CD**, plus `PreOs Recovery Shell` and preview-only external Windows/Linux partitions; default overridable via `HKLM\Boot\DefaultEntryId`).
+- `Up` / `Down` arrows select an entry and pause the countdown; `1`–`9` or `Enter` / `Spacebar` boots the chosen entry; `D` saves the highlighted bootable entry as default; `G` switches to the graphical `BootMenuView` (when launched from `os boot`).
 - Pressing `P`, `Escape`, or `F8` cancels the countdown and enters `PreOsShell`.
-- Letting the countdown reach `0` boots into the graphical OS (`LockScreen`).
+- Letting the countdown reach `0` boots the default entry (Installed OS over Live CD).
 
 ## Pre-OS Maintenance Shell (`PreOsShell`)
 
@@ -38,7 +39,9 @@ When `Contracts.OS` services are wired, `PreOsShell` exposes OS management under
 - `os display [current | list | set <index|WxH|auto> | scale <auto|100..200>]` — inspects the active display driver (`IDisplayModes`), lists hardware modes, or selects and saves the preferred graphical OS resolution (`HKLM\System\Display\Width` / `Height`) and custom display scale (`HKLM\System\Display\ScalePercent`).
 - `os inspect <path>` — runs `IExecutableDispatcher` / `IExecutableFormatDetector` on a file and prints header and personality diagnostics.
 - `os klog [count]` — displays recent structured log entries from `IKernelLog`'s 512-entry ring buffer.
-- `os bootinfo` — reports `IBootEnvironmentService` Live vs. Installed boot mode, detected OS volume, Limine command line, and embedded backup asset count.
+- `os bootinfo` — reports `IBootEnvironmentService` Live vs. Installed boot mode, active/default boot target, detected OS volume, Limine command line, and embedded backup asset count.
+- `os boot [cli | gui | list | drives | switch <idx|id> | default <idx|id|auto>]` — opens the interactive CLI Boot Manager (`cli`, default), switches to the graphical Boot Manager UI (`gui`), prints all detected drives with **OS**, **PreOS**, and **Bootloader** status (`list` / `drives`), switches active OS drive (`switch` / `<idx|id>`), or persists/resets default boot target (`default`).
+- `os drives [list | remove <letter|volumeKey> | prune]` — lists all persisted drive-letter entries in the active OS drive's centralized `C:\.metaDisk` (`Online [Boot OS]`, `Online`, `Offline`), removes a specific old entry, or prunes all offline entries.
 - `os install [list | <drive:> [overwrite] | disk <index> FORMAT]` — lists eligible install volumes and raw physical disks or runs `IOsInstallerService` directly from the maintenance shell (`FORMAT` required to partition/format raw disks).
 - `os pwsh [command]` — enters an interactive [Yggdrasil PowerShell 7](./powershell.md) (`PS ...> `) session using `IPowerShellEngine` (type `exit` to return to `PreOsShell`), or executes a single PowerShell command/pipeline when given arguments.
 

@@ -31,7 +31,8 @@ public sealed record InstallRequest(
     string InitialPassword,
     string TimezoneId,
     bool Use24HourTime,
-    bool OverwriteExisting);
+    bool OverwriteExisting,
+    bool CleanFormatDisk = false);
 
 public sealed record InstallResult(
     bool Success,

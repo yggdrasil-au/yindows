@@ -1,14 +1,22 @@
 using System;
 using System.Collections.Generic;
 using Cosmos.Kernel.HAL.Devices.Storage;
+using Cosmos.Kernel.System.FileSystem;
+using Cosmos.Kernel.System.FileSystem.Fat;
 using Cosmos.Kernel.System.Storage;
+using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Kernel.Vfs;
 
 namespace yggdrasilKernel.Kernel.Storage;
 
 public static class DiskFormatter {
     public const string FatFilesystemName = "fat";
+    public const string Iso9660FilesystemName = "iso9660";
     public const ulong MetadataPartitionSectors = 204800;
+    public const ulong EspPartitionSectorsLarge = 204800;     // 100 MiB
+    public const ulong EspPartitionSectorsCompact = 131072;   // 64 MiB
+    public const ulong BiosBootPartitionSectors = 2048;       // 1 MiB
+    public const ulong MetadataPartitionSectorsCompact = 32768; // 16 MiB
     private const ulong FirstPartitionSector = 2048;
     private const ulong AlignmentSectors = 2048;
     private const ulong ResetPrimaryTableSectors = 34;
@@ -16,7 +24,9 @@ public static class DiskFormatter {
     private const int WipeBufferBytes = 65536;
     private const byte Fat32MbrType = 0x0C;
     private const byte MetadataMbrType = 0xDA;
-    private static readonly Guid MetadataGptType = new("7E6D4A31-6E59-4D53-9A61-594D45544131");
+    public static readonly Guid EfiSystemPartitionType = new("C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
+    public static readonly Guid BiosBootPartitionType = new("21686148-6449-6E6F-744E-656564454649");
+    public static readonly Guid MetadataGptType = new("7E6D4A31-6E59-4D53-9A61-594D45544131");
     private static readonly string[] _supportedFilesystems = { FatFilesystemName };
 
     public static IReadOnlyList<string> SupportedFilesystems => _supportedFilesystems;
@@ -281,7 +291,203 @@ public static class DiskFormatter {
             return false;
         }
 
-        return Cosmos.Kernel.System.FileSystem.VfsManager.TryFormat(filesystem, partition, null);
+        if (string.Equals(filesystem, FatFilesystemName, StringComparison.OrdinalIgnoreCase)) {
+            return TryFormatFatPartition(partition, null);
+        }
+
+        return VfsManager.TryFormat(filesystem, partition, null);
+    }
+
+    private static bool TryFormatFatPartition(Partition partition, FatFormatOptions? options) {
+        if (partition.BlockSize != 512) {
+            return false;
+        }
+
+        if (YVolumeManager.GetMountPointForPartition(partition) is not null) {
+            return false;
+        }
+
+        FatFileSystemType fat = new(partition);
+        return fat.TryFormat(ReadOnlySpan<char>.Empty, options);
+    }
+
+    public static bool IsMetadataGptPartition(Partition partition) {
+        return MatchesGptPartitionType(partition, MetadataGptType);
+    }
+
+    public static bool IsEfiSystemPartition(Partition partition) {
+        return MatchesGptPartitionType(partition, EfiSystemPartitionType);
+    }
+
+    public static bool IsBiosBootPartition(Partition partition) {
+        return MatchesGptPartitionType(partition, BiosBootPartitionType);
+    }
+
+    private static bool MatchesGptPartitionType(Partition partition, Guid expectedType) {
+        IBlockDevice host = partition.Host;
+        if (host.BlockSize != 512 || !Gpt.IsGpt(host)) {
+            return false;
+        }
+
+        try {
+            List<GptPartitionEntry> entries = Gpt.Parse(host);
+            for (int index = 0; index < entries.Count; index++) {
+                GptPartitionEntry entry = entries[index];
+                if (entry.StartSector == partition.StartSector
+                    && entry.SectorCount == partition.BlockCount
+                    && entry.PartitionType == expectedType) {
+                    return true;
+                }
+            }
+        } catch (Exception) {
+            return false;
+        }
+
+        return false;
+    }
+
+    public static bool TryCreateWindows10BootableLayout(
+        IBlockDevice disk,
+        out Partition? espPartition,
+        out Partition? biosBootPartition,
+        out Partition? metadataPartition,
+        out Partition? dataPartition,
+        out string error
+    ) {
+        espPartition = null;
+        biosBootPartition = null;
+        metadataPartition = null;
+        dataPartition = null;
+        error = string.Empty;
+
+        const ulong minDiskBytes = 256UL * 1024UL * 1024UL;
+        if (disk.BlockSize != 512 || disk.BlockCount * disk.BlockSize < minDiskBytes) {
+            error = "Disk must use 512-byte sectors and be at least 256 MiB for bootable Windows 10-style layout.";
+            return false;
+        }
+
+        bool isLarge = disk.BlockCount * disk.BlockSize >= 1024UL * 1024UL * 1024UL;
+        ulong espSectors = isLarge ? EspPartitionSectorsLarge : EspPartitionSectorsCompact;
+        ulong biosSectors = BiosBootPartitionSectors;
+        ulong metaSectors = isLarge ? MetadataPartitionSectors : MetadataPartitionSectorsCompact;
+
+        // Clear primary MBR/GPT (0..33) and backup GPT area at the tail of the disk.
+        byte[] zeroPrimary = new byte[(int)(ResetPrimaryTableSectors * 512)];
+        disk.WriteBlock(0, ResetPrimaryTableSectors, zeroPrimary);
+        if (disk.BlockCount > GptBackupTableSectors) {
+            byte[] zeroBackup = new byte[(int)(GptBackupTableSectors * 512)];
+            disk.WriteBlock(disk.BlockCount - GptBackupTableSectors, GptBackupTableSectors, zeroBackup);
+        }
+
+        Gpt.Create(disk);
+        disk.Flush();
+
+        ulong espStart = FirstPartitionSector;
+        ulong biosStart = AlignUp(espStart + espSectors, AlignmentSectors);
+        ulong metaStart = AlignUp(biosStart + biosSectors, AlignmentSectors);
+        ulong dataStart = AlignUp(metaStart + metaSectors, AlignmentSectors);
+        ulong lastUsableSector = disk.BlockCount - 34;
+
+        if (dataStart >= lastUsableSector || lastUsableSector - dataStart < 65536) {
+            error = "Disk is too small for ESP + BIOS Boot + Metadata + Data partitions.";
+            return false;
+        }
+
+        ulong dataSectors = lastUsableSector - dataStart;
+
+        if (!Gpt.AddPartition(disk, espStart, espSectors, EfiSystemPartitionType)) {
+            error = "Failed to create EFI System Partition (ESP).";
+            return false;
+        }
+        if (!Gpt.AddPartition(disk, biosStart, biosSectors, BiosBootPartitionType)) {
+            error = "Failed to create BIOS Boot partition.";
+            return false;
+        }
+        if (!Gpt.AddPartition(disk, metaStart, metaSectors, MetadataGptType)) {
+            error = "Failed to create Yggdrasil metadata partition.";
+            return false;
+        }
+        if (!Gpt.AddPartition(disk, dataStart, dataSectors, Gpt.BasicDataPartitionType)) {
+            error = "Failed to create Yggdrasil Data (C:) partition.";
+            return false;
+        }
+
+        disk.Flush();
+        StorageManager.RescanPartitions(disk);
+
+        espPartition = FindPartition(disk, espStart, espSectors);
+        biosBootPartition = FindPartition(disk, biosStart, biosSectors);
+        metadataPartition = FindPartition(disk, metaStart, metaSectors);
+        dataPartition = FindPartition(disk, dataStart, dataSectors);
+
+        if (espPartition is null || biosBootPartition is null || metadataPartition is null || dataPartition is null) {
+            error = "Partition table was written, but rescan failed to locate all 4 partitions.";
+            return false;
+        }
+
+        FatFormatOptions espOpts = new() {
+            Type = FatType.Fat32,
+            VolumeLabel = "SYSTEM"
+        };
+        if (!TryFormatFatPartition(espPartition, espOpts)) {
+            error = "Created GPT layout, but formatting the EFI System Partition as FAT32 failed.";
+            return false;
+        }
+
+        FatFormatOptions dataOpts = new() {
+            Type = FatType.Fat32,
+            VolumeLabel = "YGGDRASIL"
+        };
+        if (!TryFormatFatPartition(dataPartition, dataOpts)) {
+            error = "Created GPT layout and ESP, but formatting the Data partition as FAT32 failed.";
+            return false;
+        }
+
+        disk.Flush();
+        return true;
+    }
+
+    public static bool TryInstallLimineBiosBootSector(
+        IBlockDevice disk,
+        Partition biosBootPartition,
+        byte[] limineHddImage,
+        out string error
+    ) {
+        error = string.Empty;
+        if (disk.BlockSize != 512 || biosBootPartition.BlockSize != 512) {
+            error = "BIOS bootloader install requires 512-byte sectors.";
+            return false;
+        }
+        if (limineHddImage is null || limineHddImage.Length <= 512) {
+            error = "Embedded Limine BIOS HDD image is missing or truncated.";
+            return false;
+        }
+
+        int stage2Bytes = limineHddImage.Length - 512;
+        int stage2Sectors = (stage2Bytes + 511) / 512;
+        if ((ulong)stage2Sectors > biosBootPartition.BlockCount) {
+            error = "BIOS Boot partition is too small for Limine stage 2.";
+            return false;
+        }
+
+        try {
+            byte[] existingLba0 = new byte[512];
+            disk.ReadBlock(0, 1, existingLba0);
+
+            ulong stage2ByteOffset = biosBootPartition.StartSector * 512UL;
+            byte[] patchedLba0 = LimineBiosBootPatcher.PatchLba0(existingLba0, limineHddImage, stage2ByteOffset);
+
+            byte[] stage2Padded = new byte[stage2Sectors * 512];
+            Array.Copy(limineHddImage, 512, stage2Padded, 0, stage2Bytes);
+            biosBootPartition.WriteBlock(0, (ulong)stage2Sectors, stage2Padded);
+
+            disk.WriteBlock(0, 1, patchedLba0);
+            disk.Flush();
+            return true;
+        } catch (Exception ex) {
+            error = $"Failed writing Limine BIOS boot sector: {ex.Message}";
+            return false;
+        }
     }
 
     private static void EnsureNonZeroMbrSignature(IBlockDevice disk) {

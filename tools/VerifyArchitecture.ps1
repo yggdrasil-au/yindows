@@ -155,6 +155,9 @@ function Test-AllowedYggdrasilTarget {
         'UI.WindowManager' {
             return $targetTop -eq 'Contracts' -or $targetUiSub -eq 'UI.Core' -or $targetUiSub -eq 'UI.WindowManager'
         }
+        'UI.BootMenu' {
+            return $targetTop -eq 'Contracts' -or $targetUiSub -eq 'UI.Core' -or $targetUiSub -eq 'UI.BootMenu'
+        }
         'UI.Host' {
             return $targetTop -eq 'Contracts' -or
                 $targetUiSub -eq 'UI.Core' -or
@@ -162,6 +165,7 @@ function Test-AllowedYggdrasilTarget {
                 $targetUiSub -eq 'UI.LoginScreen' -or
                 $targetUiSub -eq 'UI.Desktop' -or
                 $targetUiSub -eq 'UI.WindowManager' -or
+                $targetUiSub -eq 'UI.BootMenu' -or
                 $targetUiSub -eq 'UI.Host'
         }
         'Boot' {

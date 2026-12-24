@@ -123,6 +123,19 @@ public sealed class InstallerTests {
         Assert.Equal("D", goodFormat.InstalledDriveLetter);
         Assert.Equal(1, disks.FormatCalls);
         Assert.True(fs.Files.ContainsKey(@"D:\Yindows\install.meta"));
+        Assert.Contains("GPT-Win10", Encoding.UTF8.GetString(fs.Files[@"D:\Yindows\install.meta"]));
+        Assert.Contains("Limine(UEFI+BIOS)", Encoding.UTF8.GetString(fs.Files[@"D:\Yindows\install.meta"]));
+
+        // Clean format an existing mounted OS volume using CleanFormatDisk = true (requires FORMAT).
+        InstallResult badCleanExisting = installer.Install(new InstallRequest(
+            InstallTargetKind.ExistingVolume, "C", 1, "", true, true, "admin", string.Empty, "UTC", false, OverwriteExisting: true, CleanFormatDisk: true));
+        Assert.False(badCleanExisting.Success);
+        Assert.Equal(1, disks.FormatCalls);
+
+        InstallResult goodCleanExisting = installer.Install(new InstallRequest(
+            InstallTargetKind.ExistingVolume, "C", 1, "FORMAT", true, true, "admin", string.Empty, "UTC", false, OverwriteExisting: true, CleanFormatDisk: true));
+        Assert.True(goodCleanExisting.Success, goodCleanExisting.Summary);
+        Assert.Equal(2, disks.FormatCalls);
     }
 
     [Fact]
@@ -155,8 +168,99 @@ public sealed class InstallerTests {
         TestCompositor compositor = new(descriptor.MinWidth, descriptor.MinHeight);
         UiRect bounds = new(0, 0, descriptor.MinWidth, descriptor.MinHeight);
 
+        // Step 0: Welcome
         client.OnOpen(host, bounds);
         client.Render(compositor, bounds, true);
+        Assert.Null(compositor.CurrentClip);
+
+        // Step 1: SelectTarget (raw disk -> displays "Type FORMAT:" warning & input)
+        TestDiskManagement rawDisks = new(new[] {
+            new PhysicalDiskInfo(1, "BLANK DISK", 1048576, 512, 536870912UL, 0, false, Array.Empty<string>(), false)
+        });
+        OsInstallerService multiInstaller = new(volumes, fs, assets, clock, bootEnv, rawDisks);
+        InstallerAppDescriptor multiDesc = new(multiInstaller, bootEnv, time);
+        IWindowClient multiClient = multiDesc.CreateClient();
+        multiClient.OnOpen(host, bounds);
+        multiClient.Render(compositor, bounds, true);
+        multiClient.Update(
+            new UiInputSnapshot(0, 0, false, false, false, false, 0, false, new[] {
+                new UiKeyPress(ConsoleKey.Enter, '\r', false, false, false, false)
+            }),
+            clock.GetUtcNow(),
+            true);
+        multiClient.Render(compositor, bounds, true); // SelectTarget: C:\
+        multiClient.Update(
+            new UiInputSnapshot(0, 0, false, false, false, false, 0, false, new[] {
+                new UiKeyPress(ConsoleKey.DownArrow, '\0', false, false, false, false)
+            }),
+            clock.GetUtcNow(),
+            true);
+        multiClient.Render(compositor, bounds, true); // SelectTarget: raw disk ("Type FORMAT:")
+        multiClient.Update(
+            new UiInputSnapshot(0, 0, false, false, false, false, 0, false, new[] {
+                new UiKeyPress(ConsoleKey.UpArrow, '\0', false, false, false, false)
+            }),
+            clock.GetUtcNow(),
+            true);
+
+        // Step 2: Configure ("Admin Username (optional):", "Password (optional):")
+        multiClient.Update(
+            new UiInputSnapshot(0, 0, false, false, false, false, 0, false, new[] {
+                new UiKeyPress(ConsoleKey.Enter, '\r', false, false, false, false)
+            }),
+            clock.GetUtcNow(),
+            true);
+        multiClient.Render(compositor, bounds, true);
+        Assert.Null(compositor.CurrentClip);
+
+        // Step 3: Complete ("Install Log:")
+        multiClient.Update(
+            new UiInputSnapshot(0, 0, false, false, false, false, 0, false, new[] {
+                new UiKeyPress(ConsoleKey.Enter, '\r', false, false, false, false)
+            }),
+            clock.GetUtcNow(),
+            true);
+        multiClient.Render(compositor, bounds, true);
+        multiClient.OnClose();
+        client.OnClose();
+
+        Assert.True(host.InvalidateCount >= 2);
+        Assert.True(compositor.TextCalls > 0);
+        Assert.Null(compositor.CurrentClip);
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(125)]
+    [InlineData(150)]
+    public void InstallerStep2_ControlsNeverOverlap_AcrossScales_AndModesAreMutuallyExclusive(int scalePercent) {
+        TestVolumeService volumes = new(new[] { @"C:\" }, Array.Empty<string>());
+        TestFileSystem fs = new();
+        fs.Files[@"C:\Yindows\install.meta"] = Encoding.UTF8.GetBytes("YINSTALL01\n");
+
+        TestDiskManagement disks = new(new[] {
+            new PhysicalDiskInfo(0, "sata0", 209715200, 512, 107374182400UL, 2, false, new[] { "C" }, true),
+            new PhysicalDiskInfo(1, "sata1", 209715200, 512, 107374182400UL, 0, false, Array.Empty<string>(), false)
+        });
+
+        TestLiveAssets assets = new();
+        TestClock clock = new(new DateTime(2026, 12, 24, 2, 0, 0, DateTimeKind.Utc));
+        BootEnvironmentService bootEnv = new(() => "yggdrasil.boot=live", volumes, fs, assets);
+        bootEnv.Refresh();
+        OsInstallerService installer = new(volumes, fs, assets, clock, bootEnv, disks);
+        TestTimeService time = new();
+        InstallerAppDescriptor desc = new(installer, bootEnv, time);
+
+        InstallerClient client = (InstallerClient)desc.CreateClient();
+        TestWindowHost host = new();
+        TestCompositor compositor = new(desc.MinWidth, desc.MinHeight, scalePercent);
+        UiRect bounds = new(0, 0, desc.MinWidth, desc.MinHeight);
+
+        // Welcome -> SelectTarget (defaults to C:\ in Clean Install mode requiring FORMAT)
+        client.OnOpen(host, bounds);
+        client.Render(compositor, bounds, true);
+        AssertNoOverlap(client.GetActiveControlRects(), $"Welcome@{scalePercent}%");
+
         client.Update(
             new UiInputSnapshot(0, 0, false, false, false, false, 0, false, new[] {
                 new UiKeyPress(ConsoleKey.Enter, '\r', false, false, false, false)
@@ -164,11 +268,29 @@ public sealed class InstallerTests {
             clock.GetUtcNow(),
             true);
         client.Render(compositor, bounds, true);
-        client.OnClose();
+        AssertNoOverlap(client.GetActiveControlRects(), $"SelectTarget-CleanInstall@{scalePercent}%");
 
-        Assert.True(host.InvalidateCount >= 2);
-        Assert.True(compositor.TextCalls > 0);
-        Assert.Null(compositor.CurrentClip);
+        // Switch to blank physical disk (DownArrow) and verify zero overlap
+        client.Update(
+            new UiInputSnapshot(0, 0, false, false, false, false, 0, false, new[] {
+                new UiKeyPress(ConsoleKey.DownArrow, '\0', false, false, false, false)
+            }),
+            clock.GetUtcNow(),
+            true);
+        client.Render(compositor, bounds, true);
+        AssertNoOverlap(client.GetActiveControlRects(), $"SelectTarget-RawDisk@{scalePercent}%");
+
+        client.OnClose();
+    }
+
+    private static void AssertNoOverlap(IReadOnlyList<UiRect> rects, string context) {
+        for (int i = 0; i < rects.Count; i++) {
+            for (int j = i + 1; j < rects.Count; j++) {
+                Assert.False(
+                    rects[i].Intersects(rects[j]),
+                    $"Overlap detected in {context}: control {i} ({rects[i]}) intersects control {j} ({rects[j]}).");
+            }
+        }
     }
 
     private static OsInstallerService CreateInstaller(TestVolumeService volumes, TestFileSystem fs, TestDiskManagement? disks = null) {
@@ -271,14 +393,20 @@ public sealed class InstallerTests {
 
         public PhysicalDiskInfo[] GetPhysicalDisks() => _disks;
         public bool PrepareAndFormatDisk(int diskIndex, out string? assignedDriveLetter, out string message) {
+            return PrepareAndFormatBootableDisk(diskIndex, out assignedDriveLetter, out _, out message);
+        }
+
+        public bool PrepareAndFormatBootableDisk(int diskIndex, out string? assignedDriveLetter, out bool bootloaderInstalled, out string message) {
             FormatCalls++;
             if (OnFormat is not null) {
                 (bool ok, string? letter, string msg) = OnFormat(diskIndex);
                 assignedDriveLetter = letter;
+                bootloaderInstalled = ok;
                 message = msg;
                 return ok;
             }
             assignedDriveLetter = null;
+            bootloaderInstalled = false;
             message = "No format handler.";
             return false;
         }
@@ -320,16 +448,17 @@ public sealed class InstallerTests {
         public int Width { get; }
         public int Height { get; }
         public bool HasTrueTypeFont => false;
-        public int ScalePercent => 100;
+        public int ScalePercent { get; }
         public int? CustomScalePercent => null;
         public UiRect DirtyBounds => new(0, 0, Width, Height);
         public bool IsDirty => false;
         public UiRect? CurrentClip { get; private set; }
         public int TextCalls { get; private set; }
 
-        public TestCompositor(int width, int height) {
+        public TestCompositor(int width, int height, int scalePercent = 100) {
             Width = width;
             Height = height;
+            ScalePercent = scalePercent;
         }
 
         public void BindDisplay() { }
@@ -351,7 +480,10 @@ public sealed class InstallerTests {
         public void FillCircle(int centerX, int centerY, int radius, uint argb) { }
         public void DrawArgbImage(int x, int y, int width, int height, int[] argbPixels) { }
         public void DrawScaledArgbImage(int x, int y, int dstWidth, int dstHeight, int srcWidth, int srcHeight, int[] srcPixels) { }
-        public void DrawText(string text, int x, int y, int fontSize, uint argb) => TextCalls++;
+        public void DrawText(string text, int x, int y, int fontSize, uint argb) {
+            Assert.InRange(fontSize, 10, 64);
+            TextCalls++;
+        }
         public int MeasureTextWidth(string text, int fontSize) => (text?.Length ?? 0) * Math.Max(6, fontSize / 2);
         public int MeasureTextHeight(int fontSize) => fontSize;
         public void Present(int mouseX, int mouseY) { }

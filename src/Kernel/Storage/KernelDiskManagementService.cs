@@ -1,7 +1,11 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
 using Cosmos.Kernel.HAL.Devices.Storage;
+using Cosmos.Kernel.System.FileSystem;
 using Cosmos.Kernel.System.Storage;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Kernel.Vfs;
@@ -9,11 +13,17 @@ using yggdrasilKernel.Kernel.Vfs;
 namespace yggdrasilKernel.Kernel.Storage;
 
 /// <summary>
-/// Kernel-backed disk discovery and destructive formatting service implementing <see cref="IDiskManagementService"/>.
+/// Kernel-backed disk discovery, Windows 10-style bootable GPT partitioning, Limine UEFI/BIOS bootloader
+/// deployment, bootable-drive probing, and centralized .metaDisk management.
 /// </summary>
 public sealed class KernelDiskManagementService : IDiskManagementService {
     private const string LogSource = "KernelDiskMgmt";
-    private const ulong MinInstallDiskSectors = 8192; // 4 MiB at 512 bytes/sector
+    private const string LimineHddResourceName = "Yggdrasil.Bootloader.limine-bios-hdd.bin";
+    private const string TempEspMountPoint = "/Device/InstallEsp";
+    private const string TempProbeMountPoint = "/Device/BootProbe";
+    private const ulong MinInstallDiskSectors = 8192; // 4 MiB legacy floor
+    private const ulong MinBootableDiskBytes = 256UL * 1024UL * 1024UL; // 256 MiB for ESP + BIOS Boot + Meta + Data
+    private const int CopyBufferBytes = 65536;
 
     private readonly IFileSystemService _fileSystem;
     private readonly ISystemVolumeService _volumes;
@@ -75,7 +85,17 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
     }
 
     public bool PrepareAndFormatDisk(int diskIndex, out string? assignedDriveLetter, out string message) {
+        return PrepareAndFormatBootableDisk(diskIndex, out assignedDriveLetter, out _, out message);
+    }
+
+    public bool PrepareAndFormatBootableDisk(
+        int diskIndex,
+        out string? assignedDriveLetter,
+        out bool bootloaderInstalled,
+        out string message
+    ) {
         assignedDriveLetter = null;
+        bootloaderInstalled = false;
 
         IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
         if (diskIndex < 0 || diskIndex >= devices.Count) {
@@ -84,8 +104,14 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
         }
 
         IBlockDevice disk = devices[diskIndex];
+        ulong totalBytes = disk.BlockCount * disk.BlockSize;
         if (disk.BlockSize != 512 || disk.BlockCount < MinInstallDiskSectors) {
             message = $"Disk {diskIndex} ({disk.Name}) has unsupported sector size ({disk.BlockSize} B) or is too small.";
+            return false;
+        }
+
+        if (totalBytes < MinBootableDiskBytes) {
+            message = $"Disk {diskIndex} ({disk.Name}) must be at least 256 MiB for bootable Windows 10-style partitioning.";
             return false;
         }
 
@@ -108,33 +134,45 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
             return false;
         }
 
-        bool reserveMetadata = !YVolumeManager.IsRemovableDevice(disk);
-        Partition? metadataPartition = null;
-        Partition? dataPartition = null;
-
-        bool layoutOk = existing.Count == 0
-            ? DiskFormatter.TryInitializeDisk(disk, reserveMetadata, out metadataPartition, out dataPartition)
-            : DiskFormatter.TryResetDisk(disk, reserveMetadata, out metadataPartition, out dataPartition);
-
-        if (!layoutOk && existing.Count == 0) {
-            layoutOk = DiskFormatter.TryResetDisk(disk, reserveMetadata, out metadataPartition, out dataPartition);
-        }
-
-        if (metadataPartition is not null) {
-            YVolumeManager.RegisterMetadataPartition(metadataPartition);
-        }
-
-        if (!layoutOk || dataPartition is null) {
-            message = $"Failed to partition Disk {diskIndex} ({disk.Name}).";
+        if (!DiskFormatter.TryCreateWindows10BootableLayout(
+                disk,
+                out Partition? espPartition,
+                out Partition? biosBootPartition,
+                out Partition? metadataPartition,
+                out Partition? dataPartition,
+                out string layoutError)
+            || espPartition is null
+            || biosBootPartition is null
+            || metadataPartition is null
+            || dataPartition is null) {
+            message = string.IsNullOrEmpty(layoutError)
+                ? $"Failed to create Windows 10-style GPT layout on Disk {diskIndex}."
+                : layoutError;
             _log?.Warning(LogSource, message);
             return false;
         }
 
-        if (!DiskFormatter.TryFormatNewVolume(dataPartition)) {
-            message = $"Disk {diskIndex} was partitioned, but FAT formatting failed.";
-            _log?.Warning(LogSource, message);
-            return false;
+        YVolumeManager.RegisterMetadataPartition(metadataPartition);
+        ulong dataVolumeKey = YVolumeManager.ComputePartitionIdentityKey(dataPartition);
+
+        // Install Legacy BIOS Limine stage 1 + stage 2 into LBA 0 and BIOS Boot partition.
+        bool biosOk = false;
+        byte[]? limineHdd = LoadEmbeddedLimineBiosHdd();
+        if (limineHdd is not null && limineHdd.Length > 512) {
+            biosOk = DiskFormatter.TryInstallLimineBiosBootSector(disk, biosBootPartition, limineHdd, out string biosErr);
+            if (!biosOk) {
+                _log?.Warning(LogSource, biosErr);
+            }
+        } else {
+            _log?.Warning(LogSource, $"Embedded resource '{LimineHddResourceName}' was not found; skipping BIOS MBR boot sector.");
         }
+
+        // Copy UEFI + BIOS Limine payloads and kernel ELF from the mounted Live ISO into the new ESP.
+        bool espOk = DeployBootFilesToEsp(espPartition, dataVolumeKey, out string espMsg);
+        if (!espOk) {
+            _log?.Warning(LogSource, espMsg);
+        }
+        bootloaderInstalled = biosOk || espOk;
 
         string driveName = !YVolumeManager.TryGetVolumePath("C", out _)
             ? "C"
@@ -146,16 +184,379 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
         }
 
         int volumeNumber = YVolumeManager.GetNextMountNumber();
-        if (!YVolumeManager.MountVolume(dataPartition, volumeNumber, driveName)) {
+        string dataMountPath = $"/Device/HarddiskVolume{volumeNumber}";
+        if (!YVolumeManager.MountVolume(dataPartition, dataMountPath, driveName)) {
             message = $"Disk {diskIndex} was formatted, but mounting as {driveName}:\\ failed.";
             _log?.Warning(LogSource, message);
             return false;
         }
 
+        // Always preset SELF|C|<key> so this disk identifies as C:\ when booted standalone.
+        YVolumeManager.WriteInitialSelfTag(dataMountPath, "C", dataVolumeKey);
         SystemVolumeService.InvalidateDriveSpaceCache($"{driveName}:\\");
         assignedDriveLetter = driveName;
-        message = $"Disk {diskIndex} ({disk.Name}) partitioned, formatted FAT, and mounted as {driveName}:\\.";
+
+        string bootSummary = (espOk, biosOk) switch {
+            (true, true) => "UEFI+BIOS bootloader installed",
+            (true, false) => "UEFI bootloader installed",
+            (false, true) => "BIOS bootloader installed",
+            _ => $"bootloader incomplete ({espMsg})"
+        };
+        message = $"Disk {diskIndex} ({disk.Name}) formatted (ESP+BIOS+Meta+Data), mounted as {driveName}:\\, {bootSummary}.";
         _log?.Info(LogSource, message);
         return true;
+    }
+
+    public BootableDriveInfo[] DiscoverBootableDrives() {
+        IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
+        List<BootableDriveInfo> results = new(devices.Count);
+
+        for (int diskIndex = 0; diskIndex < devices.Count; diskIndex++) {
+            IBlockDevice disk = devices[diskIndex];
+            string devName = string.IsNullOrWhiteSpace(disk.Name) ? $"Disk {diskIndex}" : disk.Name;
+            ulong totalBytes = disk.BlockCount * disk.BlockSize;
+            bool isOptical = disk.BlockSize == 2048 || devName.StartsWith("cdrom", StringComparison.OrdinalIgnoreCase);
+
+            if (isOptical) {
+                results.Add(ProbeOpticalDrive(diskIndex, disk, devName, totalBytes));
+                continue;
+            }
+
+            results.Add(ProbeFixedOrRemovableDrive(diskIndex, disk, devName, totalBytes));
+        }
+
+        return results.ToArray();
+    }
+
+    public PersistedDriveMapping[] GetPersistedDriveMappings() => YVolumeManager.GetPersistedDriveMappings();
+
+    public bool RemovePersistedDriveMapping(string letterOrKey, out string message) =>
+        YVolumeManager.RemovePersistedDriveMapping(letterOrKey, out message);
+
+    public int PruneOfflineDriveMappings(out string message) =>
+        YVolumeManager.PruneOfflineDriveMappings(out message);
+
+    public bool SwitchBootedOsDrive(string driveRoot, out string message) =>
+        YVolumeManager.SwitchBootedOsVolume(driveRoot, out message);
+
+    private static BootableDriveInfo ProbeOpticalDrive(int diskIndex, IBlockDevice disk, string devName, ulong totalBytes) {
+        IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(disk);
+        string? dataLetter = null;
+        bool hasEfi = false;
+        bool hasBiosSys = false;
+        bool hasKernel = false;
+
+        for (int p = 0; p < partitions.Count; p++) {
+            string? mountPoint = YVolumeManager.GetMountPointForPartition(partitions[p]);
+            if (string.IsNullOrEmpty(mountPoint)) {
+                continue;
+            }
+
+            string letter = YVolumeManager.GetDriveLetterForMount(mountPoint);
+            if (letter.Length > 0) {
+                dataLetter = letter;
+            }
+
+            string root = mountPoint.TrimEnd('/');
+            hasEfi |= SafeFileExists(root + "/EFI/BOOT/BOOTX64.EFI");
+            hasBiosSys |= SafeFileExists(root + "/boot/limine/limine-bios.sys") || SafeFileExists(root + "/boot/limine/limine-bios-cd.bin");
+            hasKernel |= SafeFileExists(root + "/boot/yggdrasilKernel.elf");
+        }
+
+        bool hasBoot = hasEfi || hasBiosSys;
+        string bootLabel = (hasEfi, hasBiosSys) switch {
+            (true, true) => "Limine (UEFI+BIOS)",
+            (true, false) => "Limine (UEFI)",
+            (false, true) => "Limine (BIOS)",
+            _ => "None"
+        };
+
+        return new BootableDriveInfo(
+            DiskIndex: diskIndex,
+            DeviceName: devName,
+            MediaType: "Optical",
+            PartitionTable: "ISO9660",
+            DataDriveLetter: dataLetter,
+            HasOs: hasKernel,
+            OsLabel: hasKernel ? "Yggdrasil (Live)" : "None",
+            HasPreOs: hasKernel,
+            HasBootloader: hasBoot,
+            BootloaderLabel: bootLabel,
+            HasMetadataPartition: false,
+            TotalBytes: totalBytes);
+    }
+
+    private BootableDriveInfo ProbeFixedOrRemovableDrive(int diskIndex, IBlockDevice disk, string devName, ulong totalBytes) {
+        string mediaType = YVolumeManager.IsRemovableDevice(disk) ? "Removable" : "Fixed";
+        string tableType = disk.BlockSize == 512 && Gpt.IsGpt(disk)
+            ? "GPT"
+            : disk.BlockSize == 512 && Mbr.IsMbr(disk)
+                ? "MBR"
+                : "RAW";
+
+        bool hasBiosLimineSector = false;
+        bool hasMbrSig = false;
+        if (disk.BlockSize == 512 && disk.BlockCount >= 1) {
+            try {
+                byte[] lba0 = new byte[512];
+                disk.ReadBlock(0, 1, lba0);
+                hasMbrSig = lba0[510] == 0x55 && lba0[511] == 0xAA;
+                hasBiosLimineSector = hasMbrSig
+                    && lba0[3] == (byte)'L'
+                    && lba0[4] == (byte)'I'
+                    && lba0[5] == (byte)'M'
+                    && lba0[6] == (byte)'I'
+                    && lba0[7] == (byte)'N'
+                    && lba0[8] == (byte)'E';
+            } catch (Exception) {
+                hasBiosLimineSector = false;
+            }
+        }
+
+        IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(disk);
+        bool hasMeta = false;
+        bool hasEfiLoader = false;
+        bool hasForeignEfi = false;
+        bool hasBiosSys = false;
+        bool hasKernel = false;
+        bool hasYggOs = false;
+        bool hasForeignWin = false;
+        bool hasForeignLinux = false;
+        string? dataLetter = null;
+
+        for (int p = 0; p < partitions.Count; p++) {
+            Partition part = partitions[p];
+            if (YVolumeManager.IsMetadataPartition(part)) {
+                hasMeta = true;
+                continue;
+            }
+
+            if (DiskFormatter.IsBiosBootPartition(part)) {
+                continue;
+            }
+
+            if (DiskFormatter.IsEfiSystemPartition(part)) {
+                ProbeEspPartition(part, ref hasEfiLoader, ref hasForeignEfi, ref hasBiosSys, ref hasKernel);
+                continue;
+            }
+
+            string? mountPoint = YVolumeManager.GetMountPointForPartition(part);
+            if (string.IsNullOrEmpty(mountPoint)) {
+                continue;
+            }
+
+            string letter = YVolumeManager.GetDriveLetterForMount(mountPoint);
+            if (letter.Length > 0 && dataLetter is null) {
+                dataLetter = letter;
+            }
+
+            string root = mountPoint.TrimEnd('/');
+            if (SafeFileExists(root + "/Yindows/install.meta")
+                || SafeFileExists(root + "/Yindows/Config/system.reg.a")
+                || SafeFileExists(root + "/Yindows/Config/system.reg.b")) {
+                hasYggOs = true;
+            } else if (SafeFileExists(root + "/Windows/System32/ntoskrnl.exe")
+                || SafeFileExists(root + "/Windows/System32/winload.efi")
+                || SafeFileExists(root + "/Windows/explorer.exe")) {
+                hasForeignWin = true;
+            } else if (SafeFileExists(root + "/boot/vmlinuz")
+                || SafeFileExists(root + "/etc/os-release")) {
+                hasForeignLinux = true;
+            }
+
+            if (!hasKernel && SafeFileExists(root + "/boot/yggdrasilKernel.elf")) {
+                hasKernel = true;
+            }
+            if (!hasEfiLoader && SafeFileExists(root + "/EFI/BOOT/BOOTX64.EFI")) {
+                hasEfiLoader = true;
+            }
+        }
+
+        bool hasBootloader = hasEfiLoader || hasBiosLimineSector || hasForeignEfi;
+        string bootLabel;
+        if (hasEfiLoader && hasBiosLimineSector) {
+            bootLabel = "Limine (UEFI+BIOS)";
+        } else if (hasEfiLoader) {
+            bootLabel = "Limine (UEFI)";
+        } else if (hasBiosLimineSector) {
+            bootLabel = hasBiosSys ? "Limine (BIOS)" : "Limine (BIOS MBR)";
+        } else if (hasForeignEfi) {
+            bootLabel = "External (EFI)";
+        } else if (hasMbrSig && partitions.Count > 0) {
+            bootLabel = "None (MBR sig only)";
+        } else {
+            bootLabel = "None";
+        }
+
+        bool hasOs = hasYggOs || hasForeignWin || hasForeignLinux;
+        string osLabel = hasYggOs
+            ? "Yggdrasil"
+            : hasForeignWin
+                ? "Windows [External]"
+                : hasForeignLinux
+                    ? "Linux [External]"
+                    : "None";
+
+        return new BootableDriveInfo(
+            DiskIndex: diskIndex,
+            DeviceName: devName,
+            MediaType: mediaType,
+            PartitionTable: tableType,
+            DataDriveLetter: dataLetter,
+            HasOs: hasOs,
+            OsLabel: osLabel,
+            HasPreOs: hasYggOs || hasKernel,
+            HasBootloader: hasBootloader,
+            BootloaderLabel: bootLabel,
+            HasMetadataPartition: hasMeta,
+            TotalBytes: totalBytes);
+    }
+
+    private static void ProbeEspPartition(
+        Partition esp,
+        ref bool hasEfiLoader,
+        ref bool hasForeignEfi,
+        ref bool hasBiosSys,
+        ref bool hasKernel
+    ) {
+        string? existingMount = YVolumeManager.GetMountPointForPartition(esp);
+        bool mountedTemp = false;
+        string root;
+
+        if (!string.IsNullOrEmpty(existingMount)) {
+            root = existingMount.TrimEnd('/');
+        } else {
+            if (!VfsManager.TryMount(DiskFormatter.FatFilesystemName, esp, MountFlags.ReadOnly, TempProbeMountPoint, out _)) {
+                return;
+            }
+            mountedTemp = true;
+            root = TempProbeMountPoint;
+        }
+
+        try {
+            if (SafeFileExists(root + "/EFI/BOOT/BOOTX64.EFI")) {
+                hasEfiLoader = true;
+            }
+            if (SafeFileExists(root + "/EFI/Microsoft/Boot/bootmgfw.efi")
+                || SafeFileExists(root + "/EFI/ubuntu/grubx64.efi")
+                || SafeFileExists(root + "/EFI/fedora/grubx64.efi")) {
+                hasForeignEfi = true;
+            }
+            if (SafeFileExists(root + "/boot/limine/limine-bios.sys") || SafeFileExists(root + "/limine-bios.sys")) {
+                hasBiosSys = true;
+            }
+            if (SafeFileExists(root + "/boot/yggdrasilKernel.elf")) {
+                hasKernel = true;
+            }
+        } finally {
+            if (mountedTemp) {
+                VfsManager.TryUnmount(TempProbeMountPoint);
+            }
+        }
+    }
+
+    private bool DeployBootFilesToEsp(Partition espPartition, ulong dataVolumeKey, out string statusMessage) {
+        string? liveRoot = FindLiveBootMediaMount();
+        if (string.IsNullOrEmpty(liveRoot)) {
+            statusMessage = "No mounted ISO/source media containing /boot/yggdrasilKernel.elf or /EFI/BOOT/BOOTX64.EFI was found.";
+            return false;
+        }
+
+        if (!VfsManager.TryMount(DiskFormatter.FatFilesystemName, espPartition, MountFlags.None, TempEspMountPoint, out _)) {
+            statusMessage = "Could not mount newly formatted EFI System Partition.";
+            return false;
+        }
+
+        try {
+            EnsureVfsDirectory(TempEspMountPoint + "/EFI");
+            EnsureVfsDirectory(TempEspMountPoint + "/EFI/BOOT");
+            EnsureVfsDirectory(TempEspMountPoint + "/boot");
+            EnsureVfsDirectory(TempEspMountPoint + "/boot/limine");
+
+            bool copiedEfi = TryStreamCopy(liveRoot + "/EFI/BOOT/BOOTX64.EFI", TempEspMountPoint + "/EFI/BOOT/BOOTX64.EFI");
+            bool copiedSys = TryStreamCopy(liveRoot + "/boot/limine/limine-bios.sys", TempEspMountPoint + "/boot/limine/limine-bios.sys");
+            bool copiedKernel = TryStreamCopy(liveRoot + "/boot/yggdrasilKernel.elf", TempEspMountPoint + "/boot/yggdrasilKernel.elf");
+
+            string limineConf =
+                "timeout: 0\n\n"
+                + "/yggdrasilKernel\n"
+                + "    protocol: limine\n"
+                + $"    cmdline: yggdrasil.boot=installed yggdrasil.root={dataVolumeKey.ToString("X16", CultureInfo.InvariantCulture)}\n"
+                + "    path: boot():/boot/yggdrasilKernel.elf\n";
+            File.WriteAllText(TempEspMountPoint + "/boot/limine/limine.conf", limineConf);
+            File.WriteAllText(TempEspMountPoint + "/limine.conf", limineConf);
+
+            if (!copiedEfi || !copiedKernel) {
+                statusMessage = $"Copied BOOTX64.EFI={copiedEfi}, limine-bios.sys={copiedSys}, kernel={copiedKernel}.";
+                return false;
+            }
+
+            statusMessage = "Deployed UEFI/BIOS Limine files and kernel ELF to ESP.";
+            return true;
+        } catch (Exception ex) {
+            statusMessage = $"Failed copying boot files to ESP: {ex.Message}";
+            return false;
+        } finally {
+            VfsManager.TryUnmount(TempEspMountPoint);
+        }
+    }
+
+    private static string? FindLiveBootMediaMount() {
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
+        for (int i = 0; i < mounts.Count; i++) {
+            string root = mounts[i].MountPoint.TrimEnd('/');
+            if (SafeFileExists(root + "/boot/yggdrasilKernel.elf")
+                || SafeFileExists(root + "/EFI/BOOT/BOOTX64.EFI")) {
+                return root;
+            }
+        }
+        return null;
+    }
+
+    private static void EnsureVfsDirectory(string path) {
+        if (!Directory.Exists(path)) {
+            Directory.CreateDirectory(path);
+        }
+    }
+
+    private static bool TryStreamCopy(string sourcePath, string destinationPath) {
+        if (!SafeFileExists(sourcePath)) {
+            return false;
+        }
+
+        byte[] buffer = new byte[CopyBufferBytes];
+        using FileStream input = File.OpenRead(sourcePath);
+        using FileStream output = File.Create(destinationPath);
+        while (true) {
+            int read = input.Read(buffer, 0, buffer.Length);
+            if (read <= 0) {
+                break;
+            }
+            output.Write(buffer, 0, read);
+        }
+        output.Flush();
+        return true;
+    }
+
+    private static byte[]? LoadEmbeddedLimineBiosHdd() {
+        Assembly asm = typeof(KernelDiskManagementService).Assembly;
+        using Stream? stream = asm.GetManifestResourceStream(LimineHddResourceName);
+        if (stream is null) {
+            return null;
+        }
+
+        using MemoryStream ms = new();
+        stream.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static bool SafeFileExists(string path) {
+        try {
+            return File.Exists(path);
+        } catch (IOException) {
+            return false;
+        } catch (UnauthorizedAccessException) {
+            return false;
+        }
     }
 }

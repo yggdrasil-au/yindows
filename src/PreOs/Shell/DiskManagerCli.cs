@@ -5,6 +5,7 @@ using System.Text;
 using Cosmos.Kernel.HAL.Devices.Storage;
 using Cosmos.Kernel.System.Storage;
 using Cosmos.Kernel.System.FileSystem;
+using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Kernel.Storage;
 using yggdrasilKernel.Kernel.Vfs;
 
@@ -142,6 +143,9 @@ public static class DiskManagerCli {
                     HandleDiskInfo(parts[1]);
                 }
                 break;
+            case "meta":
+                HandleMetaCommand(parts);
+                break;
             default:
                 ShellOutput.WriteLine($"Unknown DiskManager command '{command}'. Type 'help' for commands.");
                 break;
@@ -192,7 +196,13 @@ public static class DiskManagerCli {
                 string? mountPoint = YVolumeManager.GetMountPointForPartition(partition);
                 string driveName = mountPoint is null ? string.Empty : YVolumeManager.GetDriveLetterForMount(mountPoint);
                 string drive = driveName.Length == 0 ? "-" : $"{driveName}:\\";
-                string role = YVolumeManager.IsMetadataPartition(partition) ? "Metadata" : "Data";
+                string role = YVolumeManager.IsMetadataPartition(partition)
+                    ? "Metadata"
+                    : DiskFormatter.IsEfiSystemPartition(partition)
+                        ? "ESP"
+                        : DiskFormatter.IsBiosBootPartition(partition)
+                            ? "BIOSBoot"
+                            : "Data";
                 ShellOutput.WriteLine(
                     $"{diskIndex}:{partitionIndex,-7}  {partition.Name,-12}  {drive,-5}  {role,-8}  " +
                     $"{partition.StartSector,-12}  {partition.BlockCount,-12}  " +
@@ -235,8 +245,45 @@ public static class DiskManagerCli {
         ShellOutput.WriteLine("  wipe / erase <disk#>              Erase every addressable sector");
         ShellOutput.WriteLine($"  assign <disk#> <part#> <name>    Mount or reassign a drive name (max {YVolumeManager.MaxDriveNameLength} letters)");
         ShellOutput.WriteLine("  rescan                           Rescan partition tables");
+        ShellOutput.WriteLine("  meta [list|remove <id>|prune]    Manage centralized OS-drive .metaDisk entries");
         ShellOutput.WriteLine("  clear                            Clear the screen");
         ShellOutput.WriteLine("  home / exit                      Return to the main shell");
+    }
+
+    private static void HandleMetaCommand(string[] parts) {
+        if (parts.Length == 1 || parts[1].Equals("list", StringComparison.OrdinalIgnoreCase)) {
+            PersistedDriveMapping[] mappings = YVolumeManager.GetPersistedDriveMappings();
+            if (mappings.Length == 0) {
+                ShellOutput.WriteLine("No persisted drive entries found.");
+                return;
+            }
+
+            ShellOutput.WriteLine("\n--- Centralized OS-drive .metaDisk Entries ---");
+            ShellOutput.WriteLine("Letter  VolumeKey         StartSector   SectorCount   Status");
+            ShellOutput.WriteLine("------  ----------------  ------------  ------------  ----------------");
+            for (int i = 0; i < mappings.Length; i++) {
+                PersistedDriveMapping m = mappings[i];
+                string status = m.IsBootedOs ? "Online [Boot OS]" : (m.IsOnline ? "Online" : "Offline");
+                ShellOutput.WriteLine($"{m.Letter}:\\     {m.VolumeKey:X16}  {m.StartSector,-12}  {m.SectorCount,-12}  {status}");
+            }
+            ShellOutput.WriteLine();
+            return;
+        }
+
+        if (parts[1].Equals("prune", StringComparison.OrdinalIgnoreCase)) {
+            YVolumeManager.PruneOfflineDriveMappings(out string msg);
+            ShellOutput.WriteLine(msg);
+            return;
+        }
+
+        if ((parts[1].Equals("remove", StringComparison.OrdinalIgnoreCase) || parts[1].Equals("del", StringComparison.OrdinalIgnoreCase))
+            && parts.Length >= 3) {
+            YVolumeManager.RemovePersistedDriveMapping(parts[2], out string msg);
+            ShellOutput.WriteLine(msg);
+            return;
+        }
+
+        ShellOutput.WriteLine("Usage: meta [list | remove <letter|volumeKey> | prune]");
     }
 
     private static void HandleDiskInfo(string diskArgument) {

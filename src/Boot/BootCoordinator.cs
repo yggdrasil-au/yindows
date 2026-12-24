@@ -1,12 +1,17 @@
 #nullable enable
 using System;
+using System.Globalization;
 using System.IO;
 using Cosmos.Kernel.System.FileSystem.Fat;
+using Cosmos.Kernel.System.FileSystem.Iso9660;
 using Cosmos.Kernel.System.FileSystem;
 using yggdrasilKernel.Contracts.Boot;
+using yggdrasilKernel.Contracts.OS;
+using yggdrasilKernel.Kernel.HAL;
 using yggdrasilKernel.Kernel.Storage;
 using yggdrasilKernel.Kernel.Vfs;
 using yggdrasilKernel.PreOs.Shell;
+using yggdrasilKernel.UI.Host;
 
 namespace yggdrasilKernel.Boot;
 
@@ -41,6 +46,9 @@ public sealed class BootCoordinator {
     public BootCoordinator(KernelServices services, Action stopKernel) {
         _services = services ?? throw new ArgumentNullException(nameof(services));
         _stopKernel = stopKernel ?? throw new ArgumentNullException(nameof(stopKernel));
+        if (_services.UiSessionHost is UiSessionHost host) {
+            host.SetBootTargetHandler(HandleBootTargetSelected);
+        }
     }
 
     /* :: :: Constructors :: END :: */
@@ -59,7 +67,16 @@ public sealed class BootCoordinator {
             return;
         }
 
-        YVolumeManager.InitializeStorage();
+        Iso9660FileSystemType iso = new();
+        if (!VfsManager.RegisterFileSystem(DiskFormatter.Iso9660FilesystemName, iso)) {
+            _services.Log.Warning(
+                LogSource,
+                $"Filesystem '{DiskFormatter.Iso9660FilesystemName}' is already registered."
+            );
+        }
+
+        ulong bootedRootKey = ParseBootedRootVolumeKey(BootCommandLine.ReadKernelCommandLine());
+        YVolumeManager.InitializeStorage(bootedRootKey);
         _services.AssetSeeder.SeedMissingAssets();
         _services.BootEnvironment.Refresh();
         _services.Registry.Load();
@@ -86,8 +103,9 @@ public sealed class BootCoordinator {
         if (target == BootTarget.PreOsShell) {
             EnterPreOsMode();
             ShellOutput.WriteLine("Cosmos booted successfully!");
-            ShellOutput.WriteLine("Type 'help' for commands, 'os yindows' for graphical OS, or 'diskmanager' to manage disks.");
+            ShellOutput.WriteLine("Type 'help' for commands, 'os yindows' for graphical OS, or 'os boot' for boot target selection.");
         } else {
+            ApplyActiveBootTargetAndReloadServices();
             EnterGraphicalMode();
         }
     }
@@ -117,7 +135,14 @@ public sealed class BootCoordinator {
         if (action == PreOsAction.LaunchGraphicalOs) {
             _services.Log.Info(LogSource, "Launching Graphical OS from PreOs shell.");
             _services.PreOsHost.OnExit();
+            ApplyActiveBootTargetAndReloadServices();
             EnterGraphicalMode();
+        } else if (action == PreOsAction.OpenGraphicalBootMenu) {
+            _services.Log.Info(LogSource, "Opening graphical Boot Manager from PreOs shell.");
+            _services.PreOsHost.OnExit();
+            _services.DisplayMode.EnterGraphicalMode();
+            _services.UiSessionHost.StartBootMenu();
+            _mode = KernelMode.Graphical;
         } else if (action == PreOsAction.Shutdown) {
             _services.Log.Info(LogSource, "Shutdown requested from PreOs shell.");
             _services.PreOsHost.OnExit();
@@ -150,6 +175,38 @@ public sealed class BootCoordinator {
         }
     }
 
+    private void HandleBootTargetSelected(BootEntry entry) {
+        _services.Log.Info(LogSource, $"Applying boot target '{entry.Title}' ({entry.Id}).");
+        ApplyActiveBootTargetAndReloadServices();
+    }
+
+    private void ApplyActiveBootTargetAndReloadServices() {
+        BootEntry? active = _services.BootEnvironment.ActiveBootEntry;
+        if (active is null || active.Kind == BootEntryKind.PreOsShell) {
+            BootEntry defaultEntry = _services.BootEnvironment.GetDefaultBootEntry();
+            if (defaultEntry.Kind != BootEntryKind.PreOsShell) {
+                _services.BootEnvironment.TrySelectBootEntry(defaultEntry.Id, out _);
+                active = _services.BootEnvironment.ActiveBootEntry;
+            }
+        }
+
+        if (active is not null
+            && (active.Kind == BootEntryKind.YggdrasilInstalled || active.Kind == BootEntryKind.YggdrasilLive)) {
+            _services.Registry.Load();
+            int savedDisplayWidth = _services.Registry.GetInt(DisplayWidthRegistryKey, 0);
+            int savedDisplayHeight = _services.Registry.GetInt(DisplayHeightRegistryKey, 0);
+            if (savedDisplayWidth > 0 && savedDisplayHeight > 0) {
+                _services.DisplayMode.ConfigurePreferredResolution(savedDisplayWidth, savedDisplayHeight);
+            } else {
+                _services.DisplayMode.ClearPreferredResolution();
+            }
+            int savedDisplayScale = _services.Registry.GetInt(DisplayScaleRegistryKey, 0);
+            _services.Compositor.SetScaleOverride(savedDisplayScale > 0 ? savedDisplayScale : null);
+            _services.Time.InitializeFromRegistry();
+            _services.Accounts.Load();
+        }
+    }
+
     private void EnterPreOsMode() {
         _services.DisplayMode.EnterPreOsConsole(() => ShellOutput.RedrawAfterModeReturn());
         _services.PreOsHost.OnEnter();
@@ -160,6 +217,26 @@ public sealed class BootCoordinator {
         _services.DisplayMode.EnterGraphicalMode();
         _services.UiSessionHost.StartSession();
         _mode = KernelMode.Graphical;
+    }
+
+    private static ulong ParseBootedRootVolumeKey(string? cmdline) {
+        if (string.IsNullOrWhiteSpace(cmdline)) {
+            return 0;
+        }
+
+        const string token = "yggdrasil.root=";
+        int idx = cmdline.IndexOf(token, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) {
+            return 0;
+        }
+
+        string rest = cmdline.Substring(idx + token.Length);
+        int end = rest.IndexOf(' ');
+        if (end >= 0) {
+            rest = rest.Substring(0, end);
+        }
+
+        return ulong.TryParse(rest.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong key) ? key : 0;
     }
 
     private void FlushPersistentState() {

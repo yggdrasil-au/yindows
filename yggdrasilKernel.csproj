@@ -20,6 +20,13 @@
         </EmbeddedResource>
     </ItemGroup>
 
+    <!-- Embed Limine BIOS HDD stage1+2 binary for standalone disk installation -->
+    <ItemGroup Condition="Exists('Bootloader\limine-bios-hdd.bin')">
+        <EmbeddedResource Include="Bootloader\limine-bios-hdd.bin">
+            <LogicalName>Yggdrasil.Bootloader.limine-bios-hdd.bin</LogicalName>
+        </EmbeddedResource>
+    </ItemGroup>
+
     <!-- Core kernel and System packages -->
     <ItemGroup>
         <PackageReference Include="Cosmos.Kernel" Version="3.0.101" />
