@@ -1,0 +1,13 @@
+:root {
+    --content-max-width: 1080px;
+}
+
+main table {
+    width: 100%;
+}
+
+main table td code,
+main table th code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}

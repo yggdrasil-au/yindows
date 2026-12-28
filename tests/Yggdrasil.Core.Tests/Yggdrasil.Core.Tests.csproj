@@ -35,6 +35,8 @@
         <Compile Include="..\..\src\OS\PowerShell\**\*.cs" Link="Linked\OS\PowerShell\%(RecursiveDir)%(Filename)%(Extension)" />
         <Compile Include="..\..\src\UI\Core\LayoutPrimitives.cs" Link="Linked\UI\Core\LayoutPrimitives.cs" />
         <Compile Include="..\..\src\UI\Core\FallbackAssets.cs" Link="Linked\UI\Core\FallbackAssets.cs" />
+        <Compile Include="..\..\src\UI\Core\DirtyRegionTracker.cs" Link="Linked\UI\Core\DirtyRegionTracker.cs" />
+        <Compile Include="..\..\src\UI\Core\LiveBackgroundEngine.cs" Link="Linked\UI\Core\LiveBackgroundEngine.cs" />
         <Compile Include="..\..\src\UI\WindowManager\**\*.cs" Link="Linked\UI\WindowManager\%(RecursiveDir)%(Filename)%(Extension)" />
         <Compile Include="..\..\src\UI\BootMenu\BootMenuView.cs" Link="Linked\UI\BootMenu\BootMenuView.cs" />
         <Compile Include="..\..\src\Apps\**\*.cs" Link="Linked\Apps\%(RecursiveDir)%(Filename)%(Extension)" />

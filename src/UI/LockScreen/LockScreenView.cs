@@ -19,9 +19,11 @@ public sealed class LockScreenView : IUiScreen {
     private readonly IAssetService _assetService;
     private readonly IKernelLog? _log;
     private readonly ITimeService? _timeService;
+    private readonly LiveBackgroundController? _liveBackground;
 
     private ICompositor? _compositor;
     private bool _fullRedrawNeeded = true;
+    private bool _isLiveBackground;
     private int _lastYear = -1;
     private int _lastMonth = -1;
     private int _lastDay = -1;
@@ -35,10 +37,16 @@ public sealed class LockScreenView : IUiScreen {
     // //
     /* :: :: Constructor :: START :: */
 
-    public LockScreenView(IAssetService assetService, IKernelLog? log = null, ITimeService? timeService = null) {
+    public LockScreenView(
+        IAssetService assetService,
+        IKernelLog? log = null,
+        ITimeService? timeService = null,
+        LiveBackgroundController? liveBackground = null
+    ) {
         _assetService = assetService ?? throw new ArgumentNullException(nameof(assetService));
         _log = log;
         _timeService = timeService;
+        _liveBackground = liveBackground;
     }
 
     /* :: :: Constructor :: END :: */
@@ -67,6 +75,12 @@ public sealed class LockScreenView : IUiScreen {
     public UiTransitionRequest Update(UiInputSnapshot input, DateTime localNow) {
         if (input.Keys.Count > 0 || input.LeftJustPressed) {
             return new UiTransitionRequest(UiTransitionIntent.ShowLogin, "User dismissed LockScreen");
+        }
+
+        if (_isLiveBackground && _compositor is not null) {
+            if (_liveBackground is not null && _liveBackground.Tick(localNow, _compositor)) {
+                _fullRedrawNeeded = true;
+            }
         }
 
         if (HasDisplayedClockChanged(localNow)) {
@@ -137,6 +151,15 @@ public sealed class LockScreenView : IUiScreen {
 
     private void ApplyBackground(ICompositor compositor) {
         BackgroundSettings settings = _assetService.GetLockScreenBackgroundSettings();
+        DateTime localNow = _timeService?.GetLocalNow() ?? DateTime.UtcNow;
+
+        if (_liveBackground is not null
+            && _liveBackground.ConfigureForScreen(settings, isLockedOrLogin: true, localNow, _assetService, compositor, tintOverlayArgb: 0)) {
+            _isLiveBackground = true;
+            return;
+        }
+        _isLiveBackground = false;
+
         uint fallbackColor = settings.SolidColorArgb != 0
             ? settings.SolidColorArgb
             : FallbackAssets.LockBackgroundArgb;

@@ -308,14 +308,61 @@ public sealed class ExecutionAndLayoutTests {
 
         Assert.Equal(DesktopHitTarget.LockAction, layout.HitTest(layout.LockButtonRect.X, layout.LockButtonRect.Y, isStartMenuOpen: true));
         Assert.Equal(DesktopHitTarget.SignOutAction, layout.HitTest(layout.SignOutButtonRect.X, layout.SignOutButtonRect.Y, isStartMenuOpen: true));
+        Assert.Equal(DesktopHitTarget.BootMenuAction, layout.HitTest(layout.BootMenuButtonRect.X, layout.BootMenuButtonRect.Y, isStartMenuOpen: true));
         Assert.Equal(DesktopHitTarget.ReturnToPreOsAction, layout.HitTest(layout.ReturnToPreOsButtonRect.X, layout.ReturnToPreOsButtonRect.Y, isStartMenuOpen: true));
+        Assert.Equal(DesktopHitTarget.RestartAction, layout.HitTest(layout.RestartButtonRect.X, layout.RestartButtonRect.Y, isStartMenuOpen: true));
         Assert.Equal(DesktopHitTarget.ShutdownAction, layout.HitTest(layout.ShutdownButtonRect.X, layout.ShutdownButtonRect.Y, isStartMenuOpen: true));
+
+        Assert.Equal(layout.StartMenuRect.Width, layout.AppsPlaceholderRect.Width);
+        Assert.True(layout.StartMenuRect.Width >= UiScaling.Scale(500, layout.ScalePercent));
+        Assert.True(layout.StartFooterRect.Y >= layout.AppsPlaceholderRect.Bottom);
+
+        UiRect[] quickButtons = {
+            layout.LockButtonRect,
+            layout.SignOutButtonRect,
+            layout.BootMenuButtonRect,
+            layout.ReturnToPreOsButtonRect,
+            layout.RestartButtonRect,
+            layout.ShutdownButtonRect,
+        };
+        for (int i = 0; i < quickButtons.Length; i++) {
+            UiRect btn = quickButtons[i];
+            Assert.True(btn.X >= layout.StartFooterRect.X && btn.Right <= layout.StartFooterRect.Right);
+            Assert.True(btn.Y >= layout.StartFooterRect.Y && btn.Bottom <= layout.StartFooterRect.Bottom);
+            Assert.True(btn.X >= layout.StartMenuRect.X && btn.Right <= layout.StartMenuRect.Right);
+            Assert.True(btn.Y >= layout.StartMenuRect.Y && btn.Bottom <= layout.StartMenuRect.Bottom);
+            for (int j = i + 1; j < quickButtons.Length; j++) {
+                Assert.False(btn.Intersects(quickButtons[j]));
+            }
+        }
 
         Assert.Equal(DesktopHitTarget.StartMenuBody, layout.HitTest(layout.AppsPlaceholderRect.X, layout.AppsPlaceholderRect.Y, isStartMenuOpen: true));
         Assert.Equal(DesktopHitTarget.StartMenuBody, layout.HitTest(layout.UserBadgeRect.X, layout.UserBadgeRect.Y, isStartMenuOpen: true));
         Assert.Equal(DesktopHitTarget.OutsideStartMenu, layout.HitTest(layout.StartMenuRect.Right, layout.StartMenuRect.Y, isStartMenuOpen: true));
         Assert.Equal(DesktopHitTarget.OutsideStartMenu, layout.HitTest(width / 2, height / 2, isStartMenuOpen: true));
         Assert.Equal(DesktopHitTarget.OutsideStartMenu, layout.HitTest(layout.TrayClockRect.X, layout.TrayClockRect.Y, isStartMenuOpen: true));
+    }
+
+    [Fact]
+    public void SampleBilinearPremultiplied_PreservesWindowsBlueAndWhiteWithoutOverflow() {
+        int windowsBlue = unchecked((int)0xFF0078D4u);
+        int white = unchecked((int)0xFFFFFFFFu);
+        int transparent = 0x00000000;
+
+        Assert.Equal(windowsBlue, FallbackAssets.SampleBilinearPremultiplied(windowsBlue, windowsBlue, windowsBlue, windowsBlue, 128, 128));
+        Assert.Equal(windowsBlue, FallbackAssets.SampleBilinearPremultiplied(windowsBlue, windowsBlue, windowsBlue, windowsBlue, 64, 192));
+        Assert.Equal(white, FallbackAssets.SampleBilinearPremultiplied(white, white, white, white, 128, 128));
+        Assert.Equal(white, FallbackAssets.SampleBilinearPremultiplied(white, white, white, white, 200, 100));
+
+        int blended = FallbackAssets.SampleBilinearPremultiplied(windowsBlue, transparent, windowsBlue, transparent, 128, 0);
+        int outA = blended >>> 24;
+        int outR = (blended >> 16) & 0xFF;
+        int outG = (blended >> 8) & 0xFF;
+        int outB = blended & 0xFF;
+        Assert.InRange(outA, 126, 130);
+        Assert.Equal(0, outR);
+        Assert.Equal(120, outG);
+        Assert.Equal(212, outB);
     }
 
     [Fact]

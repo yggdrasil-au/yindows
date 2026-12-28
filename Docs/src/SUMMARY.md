@@ -35,6 +35,7 @@
 
 - [Long-Term Roadmap and Goals](./concepts/roadmap-and-goals.md)
 - [Live Boot & OS Installer Plan](./concepts/live-boot-and-installer.md)
+- [macOS-Style Live Backgrounds Plan](./concepts/live-backgrounds.md)
 - [Native Installer and Package Ownership](./concepts/native-installer-and-ownership.md)
 - [Foreign-OS Compatibility Sandboxes](./concepts/foreign-os-compatibility-sandboxes.md)
 - [Privilege Isolation and Syscall Boundaries](./concepts/privilege-isolation-and-syscalls.md)
@@ -48,3 +49,14 @@
   - [Phase 1: Modular Foundation & Minimal Windows 10 Visual Shell (RFC)](./specs/egm/phase-1/concepts-brief.md)
   - [Phase 1: Formal Design Specification](./specs/egm/phase-1/design-spec.md)
   - [Phase 2: Modular Window Manager & Settings App](./specs/egm/phase-2/design-spec.md)
+
+# Part VI — Reference Materials
+
+- [Reference Materials Overview](./referenceMaterials/README.md)
+- [How ReactOS Works](./referenceMaterials/reactos-architecture.md)
+- [How Windows Works (NT 5 & Windows 10)](./referenceMaterials/windows-nt-architecture.md)
+- [OS Installers and Setup Pipelines](./referenceMaterials/installers-and-setup.md)
+- [Recovery Environments and Diagnostics](./referenceMaterials/recovery-and-diagnostics.md)
+- [WIM/ESD Image Packaging and ISO Media](./referenceMaterials/wim-esd-and-iso-packaging.md)
+- [WSL and Foreign-OS Launchers](./referenceMaterials/wsl-and-foreign-os-launchers.md)
+- [Master Reference File Index](./referenceMaterials/master-file-index.md)

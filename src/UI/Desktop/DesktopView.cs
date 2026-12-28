@@ -12,8 +12,14 @@ public sealed class DesktopView : IUiScreen {
     /* :: :: Constants :: START :: */
 
     private const uint StartMenuBorderArgb = 0xFF3A3A3Au;
+    private const uint StartHeaderSurfaceArgb = 0xFF1F1F23u;
+    private const uint StartFooterSurfaceArgb = 0xFF1A1A1Eu;
     private const uint RailButtonSurfaceArgb = 0xFF2B2B2Bu;
     private const uint RailButtonHoverArgb = 0xFF3A3A3Au;
+    private const uint ShutdownHoverFillArgb = 0xFF5A2328u;
+    private const uint ShutdownHoverBorderArgb = 0xFFD94A54u;
+    private const uint TooltipBackgroundArgb = 0xFF121216u;
+    private const uint TooltipBorderArgb = 0xFF5A5A64u;
     private const uint AppTileSurfaceArgb = 0xFF262629u;
     private const uint AppTileHoverArgb = 0xFF37373Du;
     private const uint AppTileAccentArgb = 0xFF0078D7u;
@@ -40,6 +46,7 @@ public sealed class DesktopView : IUiScreen {
     private readonly IWindowManager? _windowManager;
     private readonly ITimeService? _timeService;
     private readonly IBootEnvironmentService? _bootEnvironment;
+    private readonly LiveBackgroundController? _liveBackground;
 
     private ICompositor? _compositor;
     private int[] _startLogoPixels = FallbackAssets.StartLogoPixels;
@@ -47,6 +54,7 @@ public sealed class DesktopView : IUiScreen {
     private int _startLogoHeight = FallbackAssets.StartLogoHeight;
 
     private bool _fullRedrawNeeded = true;
+    private bool _isLiveBackground;
     private bool _isStartMenuOpen;
     private DesktopHitTarget _hoveredTarget = DesktopHitTarget.None;
     private int _hoveredAppIndex = -1;
@@ -77,7 +85,8 @@ public sealed class DesktopView : IUiScreen {
         IAppRegistry? appRegistry = null,
         IWindowManager? windowManager = null,
         ITimeService? timeService = null,
-        IBootEnvironmentService? bootEnvironment = null
+        IBootEnvironmentService? bootEnvironment = null,
+        LiveBackgroundController? liveBackground = null
     ) {
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _assetService = assetService ?? throw new ArgumentNullException(nameof(assetService));
@@ -86,6 +95,7 @@ public sealed class DesktopView : IUiScreen {
         _windowManager = windowManager;
         _timeService = timeService;
         _bootEnvironment = bootEnvironment;
+        _liveBackground = liveBackground;
     }
 
     /* :: :: Constructor :: END :: */
@@ -144,7 +154,7 @@ public sealed class DesktopView : IUiScreen {
         if (compositor is null) {
             return;
         }
-        ApplyDesktopBackground(compositor);
+        ApplyDesktopBackground(compositor, forcePreviewSettle: true);
         _fullRedrawNeeded = true;
         compositor.InvalidateAll();
     }
@@ -154,6 +164,13 @@ public sealed class DesktopView : IUiScreen {
         int screenHeight = _compositor?.Height ?? 1080;
         DesktopLayout layout = DesktopLayout.Create(screenWidth, screenHeight, _compositor?.ScalePercent);
         LastInputConsumedByChrome = false;
+
+        if (_isLiveBackground && _compositor is not null && _liveBackground is not null) {
+            bool occluded = HasMaximizedOpenWindow();
+            if (_liveBackground.Tick(localNow, _compositor, occluded)) {
+                _fullRedrawNeeded = true;
+            }
+        }
 
         if (HasTrayClockChanged(localNow)) {
             _lastYear = localNow.Year;
@@ -245,10 +262,18 @@ public sealed class DesktopView : IUiScreen {
                         _isStartMenuOpen = false;
                         LastInputConsumedByChrome = true;
                         return new UiTransitionRequest(UiTransitionIntent.ShowLogin, "Start menu Sign Out");
+                    case DesktopHitTarget.BootMenuAction:
+                        _isStartMenuOpen = false;
+                        LastInputConsumedByChrome = true;
+                        return new UiTransitionRequest(UiTransitionIntent.ShowBootMenu, "Start menu Boot Menu");
                     case DesktopHitTarget.ReturnToPreOsAction:
                         _isStartMenuOpen = false;
                         LastInputConsumedByChrome = true;
                         return new UiTransitionRequest(UiTransitionIntent.ReturnToPreOs, "Start menu Return to PreOs");
+                    case DesktopHitTarget.RestartAction:
+                        _isStartMenuOpen = false;
+                        LastInputConsumedByChrome = true;
+                        return new UiTransitionRequest(UiTransitionIntent.Reboot, "Start menu Restart");
                     case DesktopHitTarget.ShutdownAction:
                         _isStartMenuOpen = false;
                         LastInputConsumedByChrome = true;
@@ -444,7 +469,13 @@ public sealed class DesktopView : IUiScreen {
         }
     }
 
-    private static void RenderTaskbarAppIcon(ICompositor compositor, UiRect iconRect, string appId, bool isMinimized) {
+    private static void RenderTaskbarAppIcon(
+        ICompositor compositor,
+        UiRect iconRect,
+        string appId,
+        bool isMinimized,
+        uint backgroundArgb = FallbackAssets.TaskbarBackgroundArgb
+    ) {
         uint dim = isMinimized ? 0xFFB0B0B8u : 0xFFFFFFFFu;
         if (string.Equals(appId, "yggdrasil.settings", StringComparison.OrdinalIgnoreCase)) {
             int cx = iconRect.X + iconRect.Width / 2;
@@ -456,7 +487,7 @@ public sealed class DesktopView : IUiScreen {
             compositor.FillCircle(cx, cy, outerR, gearColor);
             compositor.FillRect(new UiRect(cx - tooth / 2, iconRect.Y, tooth, iconRect.Height), gearColor);
             compositor.FillRect(new UiRect(iconRect.X, cy - tooth / 2, iconRect.Width, tooth), gearColor);
-            compositor.FillCircle(cx, cy, innerR, FallbackAssets.TaskbarBackgroundArgb);
+            compositor.FillCircle(cx, cy, innerR, backgroundArgb);
             return;
         }
 
@@ -597,11 +628,43 @@ public sealed class DesktopView : IUiScreen {
 
     private void RenderStartMenu(ICompositor compositor, DesktopLayout layout) {
         compositor.FillRect(layout.StartMenuRect, FallbackAssets.StartMenuBackgroundArgb);
+        compositor.FillRect(layout.StartHeaderRect, StartHeaderSurfaceArgb);
         compositor.FillRect(layout.AppsPlaceholderRect, FallbackAssets.StartMenuAppsPanelArgb);
+        compositor.FillRect(layout.StartFooterRect, StartFooterSurfaceArgb);
+
+        compositor.FillRect(
+            new UiRect(layout.StartMenuRect.X, layout.StartHeaderRect.Bottom - 1, layout.StartMenuRect.Width, 1),
+            StartMenuBorderArgb
+        );
+        compositor.FillRect(
+            new UiRect(layout.StartMenuRect.X, layout.StartFooterRect.Y, layout.StartMenuRect.Width, 1),
+            StartMenuBorderArgb
+        );
         compositor.DrawRectOutline(layout.StartMenuRect, StartMenuBorderArgb, 1);
 
+        int pad = UiScaling.Scale(18, layout.ScalePercent);
+        int liveBadgeReserve = 0;
+        if (_bootEnvironment is not null && _bootEnvironment.GetInfo().IsLiveBootMedia) {
+            int badgeFont = UiScaling.ScaleFont(11, layout.ScalePercent);
+            string liveTag = "LIVE";
+            int tagW = compositor.MeasureTextWidth(liveTag, badgeFont) + UiScaling.Scale(12, layout.ScalePercent);
+            int tagH = compositor.MeasureTextHeight(badgeFont) + UiScaling.Scale(4, layout.ScalePercent);
+            int tagX = layout.StartHeaderRect.Right - pad - tagW;
+            int tagY = layout.StartHeaderRect.Y + Math.Max(0, (layout.StartHeaderRect.Height - tagH) / 2);
+            UiRect badgeRect = new(tagX, tagY, tagW, tagH);
+            compositor.FillRect(badgeRect, AppTileAccentArgb);
+            compositor.DrawText(
+                liveTag,
+                tagX + UiScaling.Scale(6, layout.ScalePercent),
+                tagY + UiScaling.Scale(2, layout.ScalePercent),
+                badgeFont,
+                FallbackAssets.TextPrimaryArgb
+            );
+            liveBadgeReserve = tagW + UiScaling.Scale(12, layout.ScalePercent);
+        }
+
         string activeUsername = _sessionManager.ActiveAccount?.Username ?? "SYSTEM";
-        int badgeCenterX = layout.UserBadgeRect.X + UiScaling.Scale(18, layout.ScalePercent);
+        int badgeCenterX = layout.UserBadgeRect.X + layout.UserBadgeRadius;
         int badgeCenterY = layout.UserBadgeRect.Y + layout.UserBadgeRect.Height / 2;
         compositor.FillCircle(badgeCenterX, badgeCenterY, layout.UserBadgeRadius, UserBadgeCircleArgb);
 
@@ -619,9 +682,9 @@ public sealed class DesktopView : IUiScreen {
         );
 
         int nameH = compositor.MeasureTextHeight(layout.HeaderFontSize);
-        int nameY = layout.UserBadgeRect.Y + (layout.UserBadgeRect.Height - nameH) / 2;
-        int nameX = layout.UserBadgeRect.X + UiScaling.Scale(40, layout.ScalePercent);
-        int nameMaxW = Math.Max(20, layout.UserBadgeRect.Right - nameX - 4);
+        int nameY = layout.UserBadgeRect.Y + Math.Max(0, (layout.UserBadgeRect.Height - nameH) / 2);
+        int nameX = badgeCenterX + layout.UserBadgeRadius + UiScaling.Scale(12, layout.ScalePercent);
+        int nameMaxW = Math.Max(20, layout.UserBadgeRect.Right - nameX - liveBadgeReserve - 4);
         compositor.DrawText(
             ClipText(compositor, activeUsername, layout.HeaderFontSize, nameMaxW),
             nameX,
@@ -630,13 +693,6 @@ public sealed class DesktopView : IUiScreen {
             FallbackAssets.TextPrimaryArgb
         );
 
-        int textPadX = UiScaling.Scale(12, layout.ScalePercent);
-        DrawRailButton(compositor, layout.LockButtonRect, "Lock", layout.RailFontSize, textPadX, _hoveredTarget == DesktopHitTarget.LockAction);
-        DrawRailButton(compositor, layout.SignOutButtonRect, "Sign Out", layout.RailFontSize, textPadX, _hoveredTarget == DesktopHitTarget.SignOutAction);
-        DrawRailButton(compositor, layout.ReturnToPreOsButtonRect, "Return to PreOs", layout.RailFontSize, textPadX, _hoveredTarget == DesktopHitTarget.ReturnToPreOsAction);
-        DrawRailButton(compositor, layout.ShutdownButtonRect, "Shutdown", layout.RailFontSize, textPadX, _hoveredTarget == DesktopHitTarget.ShutdownAction);
-
-        int pad = UiScaling.Scale(18, layout.ScalePercent);
         compositor.DrawText(
             "Applications",
             layout.AppsPlaceholderRect.X + pad,
@@ -645,28 +701,10 @@ public sealed class DesktopView : IUiScreen {
             FallbackAssets.TextSecondaryArgb
         );
 
-        if (_bootEnvironment is not null && _bootEnvironment.GetInfo().IsLiveBootMedia) {
-            int badgeFont = UiScaling.ScaleFont(11, layout.ScalePercent);
-            string liveTag = "LIVE";
-            int tagW = compositor.MeasureTextWidth(liveTag, badgeFont) + UiScaling.Scale(12, layout.ScalePercent);
-            int tagH = compositor.MeasureTextHeight(badgeFont) + UiScaling.Scale(4, layout.ScalePercent);
-            int tagX = layout.AppsPlaceholderRect.Right - pad - tagW;
-            int tagY = layout.AppsPlaceholderRect.Y + pad;
-            UiRect badgeRect = new(tagX, tagY, tagW, tagH);
-            compositor.FillRect(badgeRect, AppTileAccentArgb);
-            compositor.DrawText(
-                liveTag,
-                tagX + UiScaling.Scale(6, layout.ScalePercent),
-                tagY + UiScaling.Scale(2, layout.ScalePercent),
-                badgeFont,
-                FallbackAssets.TextPrimaryArgb
-            );
-        }
-
         IReadOnlyList<IAppDescriptor> apps = GetFilteredApps(desktopOnly: false);
         if (apps.Count == 0) {
             int emptyTileW = Math.Max(48, (layout.AppsPlaceholderRect.Width - pad * 3) / 2);
-            int emptyTileH = UiScaling.Scale(76, layout.ScalePercent);
+            int emptyTileH = UiScaling.Scale(82, layout.ScalePercent);
             int emptyTileTop = layout.AppsPlaceholderRect.Y + pad + compositor.MeasureTextHeight(layout.HeaderFontSize) + UiScaling.Scale(14, layout.ScalePercent);
             for (int row = 0; row < 2; row++) {
                 for (int col = 0; col < 2; col++) {
@@ -682,50 +720,250 @@ public sealed class DesktopView : IUiScreen {
                     }
                 }
             }
-            return;
+        } else {
+            int nameFont = UiScaling.ScaleFont(15, layout.ScalePercent);
+            int catFont = UiScaling.ScaleFont(12, layout.ScalePercent);
+            int innerPad = UiScaling.Scale(14, layout.ScalePercent);
+            int barHeight = Math.Max(3, UiScaling.Scale(4, layout.ScalePercent));
+            int iconSize = Math.Max(20, UiScaling.Scale(28, layout.ScalePercent));
+            int iconGap = UiScaling.Scale(12, layout.ScalePercent);
+            int nameHeight = compositor.MeasureTextHeight(nameFont);
+            int catHeight = compositor.MeasureTextHeight(catFont);
+            int textGap = UiScaling.Scale(3, layout.ScalePercent);
+
+            for (int index = 0; index < apps.Count; index++) {
+                UiRect tileRect = GetStartMenuAppTileRect(layout, compositor, index);
+                if (tileRect.Width <= 0 || tileRect.Right > layout.AppsPlaceholderRect.Right - 8
+                    || tileRect.Bottom > layout.AppsPlaceholderRect.Bottom - 8) {
+                    continue;
+                }
+
+                bool isHovered = _hoveredAppIndex == index;
+                uint tileFill = isHovered ? AppTileHoverArgb : AppTileSurfaceArgb;
+                compositor.FillRect(tileRect, tileFill);
+                compositor.DrawRectOutline(tileRect, isHovered ? AppTileAccentArgb : StartMenuBorderArgb, 1);
+                compositor.FillRect(new UiRect(tileRect.X, tileRect.Y, tileRect.Width, barHeight), AppTileAccentArgb);
+
+                IAppDescriptor app = apps[index];
+                int bodyTop = tileRect.Y + barHeight;
+                int bodyH = Math.Max(1, tileRect.Height - barHeight);
+                int iconX = tileRect.X + innerPad;
+                int iconY = bodyTop + Math.Max(0, (bodyH - iconSize) / 2);
+                RenderTaskbarAppIcon(compositor, new UiRect(iconX, iconY, iconSize, iconSize), app.AppId, isMinimized: false, backgroundArgb: tileFill);
+
+                int textX = iconX + iconSize + iconGap;
+                int textMaxW = Math.Max(16, tileRect.Right - textX - innerPad);
+                int totalTextH = nameHeight + textGap + catHeight;
+                int textY = bodyTop + Math.Max(0, (bodyH - totalTextH) / 2);
+
+                string title = ClipText(compositor, app.DisplayName, nameFont, textMaxW);
+                string category = ClipText(compositor, app.Category, catFont, textMaxW);
+
+                compositor.DrawText(title, textX, textY, nameFont, FallbackAssets.TextPrimaryArgb);
+                compositor.DrawText(category, textX, textY + nameHeight + textGap, catFont, FallbackAssets.TextSecondaryArgb);
+            }
         }
 
-        int nameFont = UiScaling.ScaleFont(15, layout.ScalePercent);
-        int catFont = UiScaling.ScaleFont(13, layout.ScalePercent);
-        int innerPad = UiScaling.Scale(10, layout.ScalePercent);
-        int barHeight = Math.Max(3, UiScaling.Scale(4, layout.ScalePercent));
-        int nameHeight = compositor.MeasureTextHeight(nameFont);
+        DrawQuickActionButton(compositor, layout.LockButtonRect, DesktopHitTarget.LockAction, _hoveredTarget == DesktopHitTarget.LockAction, layout.ScalePercent);
+        DrawQuickActionButton(compositor, layout.SignOutButtonRect, DesktopHitTarget.SignOutAction, _hoveredTarget == DesktopHitTarget.SignOutAction, layout.ScalePercent);
+        DrawQuickActionButton(compositor, layout.BootMenuButtonRect, DesktopHitTarget.BootMenuAction, _hoveredTarget == DesktopHitTarget.BootMenuAction, layout.ScalePercent);
+        DrawQuickActionButton(compositor, layout.ReturnToPreOsButtonRect, DesktopHitTarget.ReturnToPreOsAction, _hoveredTarget == DesktopHitTarget.ReturnToPreOsAction, layout.ScalePercent);
+        DrawQuickActionButton(compositor, layout.RestartButtonRect, DesktopHitTarget.RestartAction, _hoveredTarget == DesktopHitTarget.RestartAction, layout.ScalePercent);
+        DrawQuickActionButton(compositor, layout.ShutdownButtonRect, DesktopHitTarget.ShutdownAction, _hoveredTarget == DesktopHitTarget.ShutdownAction, layout.ScalePercent);
 
-        for (int index = 0; index < apps.Count; index++) {
-            UiRect tileRect = GetStartMenuAppTileRect(layout, compositor, index);
-            if (tileRect.Width <= 0 || tileRect.Right > layout.AppsPlaceholderRect.Right - 8
-                || tileRect.Bottom > layout.AppsPlaceholderRect.Bottom - 8) {
-                continue;
+        RenderQuickActionTooltip(compositor, layout);
+    }
+
+    private static void DrawQuickActionButton(
+        ICompositor compositor,
+        UiRect rect,
+        DesktopHitTarget target,
+        bool isHovered,
+        int scalePercent
+    ) {
+        bool isShutdown = target == DesktopHitTarget.ShutdownAction;
+        uint fillArgb = isHovered
+            ? (isShutdown ? ShutdownHoverFillArgb : RailButtonHoverArgb)
+            : RailButtonSurfaceArgb;
+        uint borderArgb = isHovered
+            ? (isShutdown ? ShutdownHoverBorderArgb : AppTileAccentArgb)
+            : StartMenuBorderArgb;
+
+        compositor.FillRect(rect, fillArgb);
+        compositor.DrawRectOutline(rect, borderArgb, 1);
+
+        int inset = Math.Max(6, rect.Width / 4);
+        UiRect iconRect = new(
+            rect.X + inset,
+            rect.Y + inset,
+            Math.Max(8, rect.Width - inset * 2),
+            Math.Max(8, rect.Height - inset * 2)
+        );
+        DrawQuickActionIcon(compositor, iconRect, target, fillArgb, scalePercent);
+    }
+
+    private static void DrawQuickActionIcon(
+        ICompositor compositor,
+        UiRect iconRect,
+        DesktopHitTarget target,
+        uint fillArgb,
+        int scalePercent
+    ) {
+        uint fg = FallbackAssets.TextPrimaryArgb;
+        int stroke = Math.Max(2, UiScaling.Scale(2, scalePercent));
+        int cx = iconRect.X + iconRect.Width / 2;
+        int cy = iconRect.Y + iconRect.Height / 2;
+
+        switch (target) {
+            case DesktopHitTarget.LockAction: {
+                int shackleW = Math.Max(6, iconRect.Width * 3 / 5);
+                int shackleH = Math.Max(5, iconRect.Height * 2 / 5);
+                int shackleX = cx - shackleW / 2;
+                int bodyY = iconRect.Y + shackleH - 1;
+                int bodyH = Math.Max(6, iconRect.Bottom - bodyY);
+                int bodyW = Math.Max(8, iconRect.Width * 4 / 5);
+                int bodyX = cx - bodyW / 2;
+
+                UiRect shackleRect = new(shackleX, iconRect.Y, shackleW, shackleH + stroke);
+                compositor.DrawRectOutline(shackleRect, fg, Math.Min(stroke, 2));
+                compositor.FillRect(new UiRect(bodyX, bodyY, bodyW, bodyH), fg);
+                int holeSize = Math.Max(2, stroke);
+                compositor.FillRect(new UiRect(cx - holeSize / 2, bodyY + bodyH / 3, holeSize, Math.Max(3, bodyH / 3)), fillArgb);
+                break;
             }
+            case DesktopHitTarget.SignOutAction: {
+                int doorW = Math.Max(5, iconRect.Width * 2 / 5);
+                compositor.FillRect(new UiRect(iconRect.X, iconRect.Y, doorW, stroke), fg);
+                compositor.FillRect(new UiRect(iconRect.X, iconRect.Y, stroke, iconRect.Height), fg);
+                compositor.FillRect(new UiRect(iconRect.X, iconRect.Bottom - stroke, doorW, stroke), fg);
 
-            bool isHovered = _hoveredAppIndex == index;
-            compositor.FillRect(tileRect, isHovered ? AppTileHoverArgb : AppTileSurfaceArgb);
-            compositor.DrawRectOutline(tileRect, isHovered ? AppTileAccentArgb : StartMenuBorderArgb, 1);
-            compositor.FillRect(new UiRect(tileRect.X, tileRect.Y, tileRect.Width, barHeight), AppTileAccentArgb);
-
-            IAppDescriptor app = apps[index];
-            string title = ClipText(compositor, app.DisplayName, nameFont, Math.Max(16, tileRect.Width - innerPad * 2));
-            string category = ClipText(compositor, app.Category, catFont, Math.Max(16, tileRect.Width - innerPad * 2));
-
-            compositor.DrawText(title, tileRect.X + innerPad, tileRect.Y + barHeight + innerPad, nameFont, FallbackAssets.TextPrimaryArgb);
-            compositor.DrawText(category, tileRect.X + innerPad, tileRect.Y + barHeight + innerPad + nameHeight + UiScaling.Scale(4, layout.ScalePercent), catFont, FallbackAssets.TextSecondaryArgb);
+                int arrowStart = iconRect.X + doorW / 2 + stroke;
+                int arrowLen = Math.Max(4, iconRect.Right - arrowStart);
+                compositor.FillRect(new UiRect(arrowStart, cy - stroke / 2, arrowLen, stroke), fg);
+                int tipSize = Math.Max(3, iconRect.Height / 4);
+                for (int step = 0; step < tipSize; step++) {
+                    int x = iconRect.Right - 1 - step;
+                    compositor.FillRect(new UiRect(x, cy - step - 1, Math.Max(1, stroke), stroke), fg);
+                    compositor.FillRect(new UiRect(x, cy + step, Math.Max(1, stroke), stroke), fg);
+                }
+                break;
+            }
+            case DesktopHitTarget.BootMenuAction: {
+                compositor.DrawRectOutline(iconRect, fg, 1);
+                int rowPadX = Math.Max(2, iconRect.Width / 5);
+                int rowW = Math.Max(4, iconRect.Width - rowPadX * 2);
+                int rowH = Math.Max(2, iconRect.Height / 7);
+                int spacing = Math.Max(2, (iconRect.Height - rowH * 3) / 4);
+                for (int i = 0; i < 3; i++) {
+                    int ry = iconRect.Y + spacing + i * (rowH + spacing);
+                    compositor.FillRect(new UiRect(iconRect.X + rowPadX, ry, rowW, rowH), i == 0 ? AppTileAccentArgb : fg);
+                }
+                break;
+            }
+            case DesktopHitTarget.ReturnToPreOsAction: {
+                compositor.DrawRectOutline(iconRect, fg, 1);
+                int p = Math.Max(2, stroke);
+                int lx = iconRect.X + Math.Max(3, iconRect.Width / 5);
+                compositor.FillRect(new UiRect(lx, cy - p * 2, p, p), fg);
+                compositor.FillRect(new UiRect(lx + p, cy - p, p, p), fg);
+                compositor.FillRect(new UiRect(lx, cy, p, p), fg);
+                int underX = lx + p * 3;
+                int underW = Math.Max(3, iconRect.Right - underX - Math.Max(3, iconRect.Width / 5));
+                compositor.FillRect(new UiRect(underX, cy + p / 2, underW, p), fg);
+                break;
+            }
+            case DesktopHitTarget.RestartAction: {
+                int outerR = Math.Max(5, Math.Min(iconRect.Width, iconRect.Height) / 2 - 1);
+                int innerR = Math.Max(2, outerR - Math.Max(2, stroke));
+                compositor.FillCircle(cx, cy, outerR, fg);
+                compositor.FillCircle(cx, cy, innerR, fillArgb);
+                // Cut open top-right gap to form a circular reload arc.
+                int gapW = Math.Max(4, outerR);
+                compositor.FillRect(new UiRect(cx, iconRect.Y - 1, gapW + 2, outerR), fillArgb);
+                // Re-draw crisp top-right arrow head pointing clockwise.
+                int ax = cx + Math.Max(1, outerR / 3);
+                int ay = cy - outerR + 1;
+                int head = Math.Max(3, outerR / 2);
+                compositor.FillRect(new UiRect(cx - 1, ay - 1, head, Math.Max(2, stroke)), fg);
+                compositor.FillRect(new UiRect(ax, ay - 1, Math.Max(2, stroke), head), fg);
+                break;
+            }
+            case DesktopHitTarget.ShutdownAction: {
+                int outerR = Math.Max(5, Math.Min(iconRect.Width, iconRect.Height) / 2 - 1);
+                int innerR = Math.Max(2, outerR - Math.Max(2, stroke));
+                compositor.FillCircle(cx, cy + 1, outerR, fg);
+                compositor.FillCircle(cx, cy + 1, innerR, fillArgb);
+                int gapW = Math.Max(4, stroke * 3);
+                compositor.FillRect(new UiRect(cx - gapW / 2, iconRect.Y - 1, gapW, outerR + 1), fillArgb);
+                int stemH = Math.Max(5, outerR);
+                compositor.FillRect(new UiRect(cx - stroke / 2, iconRect.Y, stroke, stemH), fg);
+                break;
+            }
         }
     }
 
-    private static void DrawRailButton(
-        ICompositor compositor,
-        UiRect rect,
-        string label,
-        int fontSize,
-        int textPadX,
-        bool isHovered
+    private void RenderQuickActionTooltip(ICompositor compositor, DesktopLayout layout) {
+        if (!TryGetQuickActionTooltip(layout, _hoveredTarget, out UiRect btnRect, out string label)) {
+            return;
+        }
+
+        int tooltipFont = UiScaling.ScaleFont(13, layout.ScalePercent);
+        int padX = UiScaling.Scale(10, layout.ScalePercent);
+        int padY = UiScaling.Scale(5, layout.ScalePercent);
+        int gap = UiScaling.Scale(8, layout.ScalePercent);
+
+        int textW = compositor.MeasureTextWidth(label, tooltipFont);
+        int textH = compositor.MeasureTextHeight(tooltipFont);
+        int pillW = textW + padX * 2;
+        int pillH = textH + padY * 2;
+
+        int minX = layout.StartMenuRect.X + 8;
+        int maxX = Math.Max(minX, layout.StartMenuRect.Right - 8 - pillW);
+        int pillX = Math.Clamp(btnRect.X + (btnRect.Width - pillW) / 2, minX, maxX);
+        int pillY = Math.Max(layout.StartMenuRect.Y + 4, btnRect.Y - gap - pillH);
+
+        UiRect pillRect = new(pillX, pillY, pillW, pillH);
+        compositor.FillRect(pillRect, TooltipBackgroundArgb);
+        compositor.DrawRectOutline(pillRect, TooltipBorderArgb, 1);
+        compositor.DrawText(label, pillX + padX, pillY + padY, tooltipFont, FallbackAssets.TextPrimaryArgb);
+    }
+
+    private static bool TryGetQuickActionTooltip(
+        DesktopLayout layout,
+        DesktopHitTarget target,
+        out UiRect btnRect,
+        out string label
     ) {
-        compositor.FillRect(rect, isHovered ? RailButtonHoverArgb : RailButtonSurfaceArgb);
-        compositor.DrawRectOutline(rect, StartMenuBorderArgb, 1);
-        int textH = compositor.MeasureTextHeight(fontSize);
-        int textY = rect.Y + Math.Max(0, (rect.Height - textH) / 2);
-        int maxW = Math.Max(20, rect.Width - textPadX * 2);
-        compositor.DrawText(ClipText(compositor, label, fontSize, maxW), rect.X + textPadX, textY, fontSize, FallbackAssets.TextPrimaryArgb);
+        switch (target) {
+            case DesktopHitTarget.LockAction:
+                btnRect = layout.LockButtonRect;
+                label = "Lock";
+                return true;
+            case DesktopHitTarget.SignOutAction:
+                btnRect = layout.SignOutButtonRect;
+                label = "Sign Out";
+                return true;
+            case DesktopHitTarget.BootMenuAction:
+                btnRect = layout.BootMenuButtonRect;
+                label = "Boot Menu";
+                return true;
+            case DesktopHitTarget.ReturnToPreOsAction:
+                btnRect = layout.ReturnToPreOsButtonRect;
+                label = "Return to PreOs";
+                return true;
+            case DesktopHitTarget.RestartAction:
+                btnRect = layout.RestartButtonRect;
+                label = "Restart";
+                return true;
+            case DesktopHitTarget.ShutdownAction:
+                btnRect = layout.ShutdownButtonRect;
+                label = "Shutdown";
+                return true;
+            default:
+                btnRect = new UiRect(0, 0, 0, 0);
+                label = string.Empty;
+                return false;
+        }
     }
 
     /* :: :: Rendering Helpers :: END :: */
@@ -778,7 +1016,7 @@ public sealed class DesktopView : IUiScreen {
         int pad = UiScaling.Scale(18, layout.ScalePercent);
         int headerH = compositor is not null ? compositor.MeasureTextHeight(layout.HeaderFontSize) : UiScaling.ScaleFont(16, layout.ScalePercent);
         int tileWidth = Math.Max(48, (layout.AppsPlaceholderRect.Width - pad * 3) / 2);
-        int tileHeight = UiScaling.Scale(76, layout.ScalePercent);
+        int tileHeight = UiScaling.Scale(82, layout.ScalePercent);
         int tileTop = layout.AppsPlaceholderRect.Y + pad + headerH + UiScaling.Scale(14, layout.ScalePercent);
 
         int row = index / 2;
@@ -975,7 +1213,9 @@ public sealed class DesktopView : IUiScreen {
         return target == DesktopHitTarget.StartButton
             || target == DesktopHitTarget.LockAction
             || target == DesktopHitTarget.SignOutAction
+            || target == DesktopHitTarget.BootMenuAction
             || target == DesktopHitTarget.ReturnToPreOsAction
+            || target == DesktopHitTarget.RestartAction
             || target == DesktopHitTarget.ShutdownAction;
     }
 
@@ -989,16 +1229,12 @@ public sealed class DesktopView : IUiScreen {
                 _compositor.Invalidate(layout.StartButtonRect);
                 break;
             case DesktopHitTarget.LockAction:
-                _compositor.Invalidate(layout.LockButtonRect);
-                break;
             case DesktopHitTarget.SignOutAction:
-                _compositor.Invalidate(layout.SignOutButtonRect);
-                break;
+            case DesktopHitTarget.BootMenuAction:
             case DesktopHitTarget.ReturnToPreOsAction:
-                _compositor.Invalidate(layout.ReturnToPreOsButtonRect);
-                break;
+            case DesktopHitTarget.RestartAction:
             case DesktopHitTarget.ShutdownAction:
-                _compositor.Invalidate(layout.ShutdownButtonRect);
+                _compositor.Invalidate(layout.StartMenuRect);
                 break;
         }
     }
@@ -1029,8 +1265,39 @@ public sealed class DesktopView : IUiScreen {
             || localNow.Year != _lastYear;
     }
 
-    private void ApplyDesktopBackground(ICompositor compositor) {
+    private bool HasMaximizedOpenWindow() {
+        if (_windowManager is null) {
+            return false;
+        }
+
+        IReadOnlyList<WindowSnapshot> windows = _windowManager.GetWindows();
+        for (int index = 0; index < windows.Count; index++) {
+            if (windows[index].State == WindowState.Maximized) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void ApplyDesktopBackground(ICompositor compositor, bool forcePreviewSettle = false) {
         BackgroundSettings settings = _assetService.GetDesktopBackgroundSettings();
+        DateTime localNow = _timeService?.GetLocalNow() ?? DateTime.UtcNow;
+
+        if (_liveBackground is not null
+            && _liveBackground.ConfigureForScreen(
+                settings,
+                isLockedOrLogin: false,
+                localNow,
+                _assetService,
+                compositor,
+                tintOverlayArgb: 0,
+                forcePreviewSettle: forcePreviewSettle
+            )) {
+            _isLiveBackground = true;
+            return;
+        }
+        _isLiveBackground = false;
+
         uint fallbackColor = settings.SolidColorArgb != 0
             ? settings.SolidColorArgb
             : FallbackAssets.DesktopBackgroundArgb;

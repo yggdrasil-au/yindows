@@ -46,13 +46,16 @@ Launch QEMU using the repository runner:
 .\run.ps1
 ```
 
-`run.ps1` builds the kernel, resolves QEMU from `%LOCALAPPDATA%\Cosmos\Tools\qemu`, selects the most recently built x64 ISO (`Build\output-x64\yggdrasilKernel.iso`, `output-x64\yggdrasilKernel.iso`, or `Build\bin\Debug\net10.0\linux-x64\cosmos\yggdrasilKernel.iso`), detects the host primary display resolution (overridable via `-Width` / `-Height`), advertises that EDID resolution via `-device VGA,vgamem_mb=64,edid=on,xres=...,yres=...`, enables hardware acceleration with automatic fallback (`-accel whpx -accel tcg,thread=multi`, or `-NoWhpx`), boots with `512 MiB` RAM (`-M q35`, `-cpu qemu64`, `-display sdl`, `-serial stdio`), and attaches:
+`run.ps1` builds the kernel, resolves QEMU from `%LOCALAPPDATA%\Cosmos\Tools\qemu`, selects the most recently built x64 ISO (`Build\output-x64\yggdrasilKernel.iso`, `output-x64\yggdrasilKernel.iso`, or `Build\bin\Debug\net10.0\linux-x64\cosmos\yggdrasilKernel.iso`), detects the host primary display resolution (overridable via `-Width` / `-Height`), advertises that EDID resolution via `-device VGA,vgamem_mb=64,edid=on,xres=...,yres=...`, enables hardware acceleration with automatic fallback (`-accel whpx -accel tcg,thread=multi`, or `-NoWhpx`), boots with `512 MiB` RAM (`-M q35`, `-cpu qemu64`, `-display sdl`, `-serial stdio`, `-no-reboot`, `-no-shutdown`), and attaches:
 
-- `ahci0.0`: `Fat.C.img` (writable primary system disk)
-- `ahci0.1`: `Fat.D.img` (writable secondary disk)
-- `ahci0.2`: `Build\assets.seed.img` (`snapshot=on`, attached when present)
+- `ahci0.0`: `Drives\Fat.C.img` (writable primary system disk, when present)
+- `ahci0.1`: `Drives\Fat.D.img` (writable secondary disk, when present)
+- `ahci0.2`: `Drives\Fat.A.img` (writable extra disk, when present)
+- `ahci0.3`: `Build\assets.seed.img` (`snapshot=on`, attached when present)
 
-> **Disk safety:** `Fat.C.img` and `Fat.D.img` are attached writable. The kernel and `diskmanager` can modify partition tables and wipe disks. Never attach disk images containing important data.
+> **Disk safety:** `Drives\Fat.*.img` files are attached writable. The kernel and `diskmanager` can modify partition tables and wipe disks. Never attach disk images containing important data.
+
+> **QEMU `-no-reboot` behavior:** Because `run.ps1` passes `-no-reboot` and `-no-shutdown`, triggering **Restart** inside the OS displays `"Restarting computer..."` and stops instead of resetting the QEMU VM. VirtualBox performs a full VM reboot as expected.
 
 Serial diagnostics from `IKernelLog` print directly to the terminal via `-serial stdio`.
 

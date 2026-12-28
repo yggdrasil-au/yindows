@@ -84,23 +84,34 @@ if ($LASTEXITCODE -eq 0) {
         # Display UI: Use SDL for native window handling.
         '-display', 'sdl',
 
-        '-device', 'ich9-ahci,id=ahci0',
-
-        '-drive', "file=$diskAPath,if=none,id=ahcidiskA,format=raw",
-        '-device', 'ide-hd,drive=ahcidiskA,bus=ahci0.2'
-
-        '-drive', "file=$diskCPath,if=none,id=ahcidisk0,format=raw",
-        '-device', 'ide-hd,drive=ahcidisk0,bus=ahci0.0'
-
-        '-drive', "file=$diskDPath,if=none,id=ahcidisk1,format=raw",
-        '-device', 'ide-hd,drive=ahcidisk1,bus=ahci0.1'
-
+        '-device', 'ich9-ahci,id=ahci0'
     )
+
+    if ($diskCExists) {
+        $qemuArgs += @(
+            '-drive', "file=$diskCPath,if=none,id=ahcidisk0,format=raw",
+            '-device', 'ide-hd,drive=ahcidisk0,bus=ahci0.0'
+        )
+    }
+
+    if ($diskDExists) {
+        $qemuArgs += @(
+            '-drive', "file=$diskDPath,if=none,id=ahcidisk1,format=raw",
+            '-device', 'ide-hd,drive=ahcidisk1,bus=ahci0.1'
+        )
+    }
+
+    if ($diskAExists) {
+        $qemuArgs += @(
+            '-drive', "file=$diskAPath,if=none,id=ahcidiskA,format=raw",
+            '-device', 'ide-hd,drive=ahcidiskA,bus=ahci0.2'
+        )
+    }
 
     if (Test-Path -LiteralPath $seedImgPath) {
         $qemuArgs += @(
             '-drive', "file=$seedImgPath,if=none,id=ahcidisk2,format=raw,snapshot=on",
-            '-device', 'ide-hd,drive=ahcidisk2,bus=ahci0.2'
+            '-device', 'ide-hd,drive=ahcidisk2,bus=ahci0.3'
         )
     }
 

@@ -1,7 +1,7 @@
 # Phase 2 Milestone Tracker
 
-* **Status:** Completed / Phase 2 Wave 3
-* **Scope:** Modular Window Manager, `Settings`, `File Explorer` (actions & preview), `System Monitor`, and `Graphical Terminal`
+* **Status:** Completed / Phase 2 Wave 4
+* **Scope:** Modular Window Manager, `Settings`, `File Explorer`, `System Monitor`, `PowerShell 7`, Live Boot & Bootable GPT Installer, Multi-Target Boot Manager, and Shell Polish
 * **Reference Spec:** [Phase 2 Formal Design Specification](../specs/egm/phase-2/design-spec.md)
 
 Phase 2 builds overlapping, focusable windows and the first contract-isolated built-in application (`src/Apps/Settings/`) on top of Phase 1's 5-layer architecture and shared compositor.
@@ -38,10 +38,22 @@ Phase 2 builds overlapping, focusable windows and the first contract-isolated bu
 | **`System Monitor` App** | Added Contracts-only `src/Apps/SystemMonitor/` (`Overview`, `Windows` focus/min/close, `Storage` cached volume bars, and filtered `Kernel Log` viewer) registered in `KernelServices` | Verified (`VerifyArchitecture.ps1` + `Phase2Wave3AppsTests`) |
 | **`Graphical Terminal` -> `PowerShell`** | Added Contracts-only `src/Apps/Terminal/` (`PowerShell`) powered by the new shared [Yggdrasil PowerShell 7 Engine](../current/powershell.md) (`src/OS/PowerShell/`), plus PreOS `os pwsh` mode | Verified (`VerifyArchitecture.ps1` + `PowerShellEngineTests` + `Phase2Wave3AppsTests`) |
 
-## Verification Criteria (Phase 2 Wave 3)
+## Phase 2 Wave 4 Milestones (Live Boot, Bootable GPT Installer & Shell Polish)
 
-1. **Architecture & Tests**: `.\tools\VerifyArchitecture.ps1` (`51` files, `0` violations), `dotnet test .\tests\Yggdrasil.Core.Tests\Yggdrasil.Core.Tests.csproj` (`61/61` passed), `cosmos build` (`output-x64\yggdrasilKernel.iso`).
+| Area | Key Deliverables | Verification State |
+| --- | --- | --- |
+| **Live Boot & Desktop Installer** | `BootEnvironmentService` Live/Installed detection, `EmbeddedLiveAssetProvider`, and Desktop-only `Install Yggdrasil OS` 4-step wizard (`src/Apps/Installer/`, omitted from Start Menu) | Verified (`InstallerTests` + interactive QEMU/VirtualBox) |
+| **4-Partition GPT & Limine Deployment** | Windows 10-style GPT layout (`ESP` + `BIOS Boot` + `Yggdrasil Meta` + `Data C:\`), Limine BIOS (`limine-bios-hdd.bin`) + UEFI staging, and `FatFileSystemType(partition).TryFormat` fix | Verified (`DriveLetterAndBootloaderTests` + interactive QEMU/VirtualBox) |
+| **Centralized `.metaDisk` & Booted `C:\`** | Booted OS volume always claims `C:\` with collision backup-letter aliasing persisted in OS-drive `.metaDisk`, plus `os drives` / `diskmanager meta` commands | Verified (`DriveLetterAndBootloaderTests` + interactive QEMU/VirtualBox) |
+| **Multi-Target Boot Manager** | CLI (`BootMenuController`) and full-screen GUI (`BootMenuView`, `os boot`) prioritizing Installed OS over Live CD with external OS preview entries | Verified (`BootTargetSelectionTests` + interactive QEMU/VirtualBox) |
+| **Start Icon Color Fix & Redesigned Start Menu** | Fixed 32-bit overflow in `FallbackAssets.SampleBilinearPremultiplied` (`long` intermediates), raised staged `start_logo.png` to `64x64`, enlarged Start Menu to `560x430` logical px with vector app icons, and moved 6 quick-access actions (`Lock`, `Sign Out`, `Boot Menu`, `Return to PreOs`, `Restart`, `Shutdown`) into a bottom icon bar with floating hover tooltips | Verified (`ExecutionAndLayoutTests` + QEMU WHPX probe + VirtualBox reboot confirmed) |
+| **Multi-Region Damage & Live Backgrounds (Phase 2.5 UX)** | `DirtyRegionTracker` (`8` disjoint regions, `16px` merge, `65%` collapse) in `SharedCompositor`, unified `LiveBackgroundController` + `LiveBackgroundEngine` (Tier 1 procedural `aurora`/`ocean`/`cosmos`, Tier 2 circadian `solar` + `manifest.txt` crossfade, Tier 3 `YBG1` RGB565/RLE loops, `0.9s` ramp-up, `1.8s` `SettleOnUnlock`, maximized-window occlusion pause), single-pass bilinear upscale + Login scrim tint, and `Settings -> Personalization` / `os wallpaper` controls | Verified (`UxImprovementsTests`, `VerifyArchitecture.ps1`, `cosmos build`, QEMU WHPX probe) |
+
+## Verification Criteria (Phase 2 Wave 4)
+
+1. **Architecture & Tests**: `.\tools\VerifyArchitecture.ps1` (`78` files, `0` violations), `dotnet test .\tests\Yggdrasil.Core.Tests\Yggdrasil.Core.Tests.csproj` (`92/92` passed), `cosmos build` (`output-x64\yggdrasilKernel.iso`).
 2. **Documentation Hygiene**: Zero broken links and zero orphan `.md` files in `Docs/src/SUMMARY.md`.
 3. **Interactive & Headless Verification**:
    - **Settings**: Edge/corner resize respects `680x460` minimum without button/sidebar/banner overlap; status banners clear on page switch and expire after 5 seconds; EDID, wallpaper, clock/timezone, and UAC elevation verified interactively.
-   - **File Explorer**: Opens `This PC` immediately with zero freeze, lists drives/capacities, browses directories/files smoothly, and reuses RAM-cached drive metrics on revisits.
+   - **File Explorer**: Opens `This PC` immediately with zero freeze, lists drives/capacities, browses directories/files smoothly, protects `.metaDisk`/OS files, and reuses RAM-cached drive metrics on revisits.
+   - **Start Menu & Power Actions**: Crisp blue Windows logo PNG, full app titles visible without clipping, bottom 6-icon bar tooltips clean on hover, `Boot Menu` returns cleanly to Boot Manager, and `Restart` reboots cleanly in VirtualBox (`run.ps1` passes `-no-reboot` to QEMU by default).

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using Cosmos.Kernel.System.Graphics;
@@ -59,6 +60,7 @@ public sealed class AssetService : IAssetService {
             OsRegistryKeys.DesktopBackgroundMode,
             OsRegistryKeys.DesktopBackgroundColor,
             OsRegistryKeys.DesktopWallpaperPath,
+            OsRegistryKeys.DesktopLivePackId,
             DefaultDesktopColorArgb,
             OsPaths.DesktopWallpaperPath
         );
@@ -69,6 +71,7 @@ public sealed class AssetService : IAssetService {
             OsRegistryKeys.LockBackgroundMode,
             OsRegistryKeys.LockBackgroundColor,
             OsRegistryKeys.LockWallpaperPath,
+            OsRegistryKeys.LockLivePackId,
             DefaultLockColorArgb,
             OsPaths.LockWallpaperPath
         );
@@ -120,6 +123,183 @@ public sealed class AssetService : IAssetService {
             "lock",
             out error
         );
+    }
+
+    public bool SetDesktopLiveBackground(string packId, BackgroundMode mode, out string error) {
+        _cachedDesktopWallpaperPath = null;
+        _cachedDesktopWallpaper = null;
+        return SetLiveBackground(
+            OsRegistryKeys.DesktopBackgroundMode,
+            OsRegistryKeys.DesktopLivePackId,
+            packId,
+            mode,
+            "desktop",
+            out error
+        );
+    }
+
+    public bool SetLockLiveBackground(string packId, BackgroundMode mode, out string error) {
+        _cachedLockWallpaperPath = null;
+        _cachedLockWallpaper = null;
+        return SetLiveBackground(
+            OsRegistryKeys.LockBackgroundMode,
+            OsRegistryKeys.LockLivePackId,
+            packId,
+            mode,
+            "lock",
+            out error
+        );
+    }
+
+    public bool SetLiveDesktopBehavior(LiveDesktopBehavior behavior, out string error) {
+        string value = behavior == LiveDesktopBehavior.AlwaysAnimate ? "AlwaysAnimate" : "SettleOnUnlock";
+        _registry.SetString(OsRegistryKeys.LiveDesktopBehavior, value);
+        if (!_registry.IsVolatileFallback && !_registry.Save()) {
+            _log?.Warning(LogSource, $"Updated live desktop behavior to '{value}' in memory, but failed to persist registry.");
+        } else {
+            _log?.Info(LogSource, $"Set live desktop behavior to '{value}'.");
+        }
+        error = string.Empty;
+        return true;
+    }
+
+    public bool SetLiveTargetFps(int fps, out string error) {
+        int clamped = Math.Clamp(fps, 5, 30);
+        _registry.SetInt(OsRegistryKeys.LiveTargetFps, clamped);
+        if (!_registry.IsVolatileFallback && !_registry.Save()) {
+            _log?.Warning(LogSource, $"Updated live target FPS to {clamped} in memory, but failed to persist registry.");
+        } else {
+            _log?.Info(LogSource, $"Set live target FPS to {clamped}.");
+        }
+        error = string.Empty;
+        return true;
+    }
+
+    public IReadOnlyList<LiveBackgroundPackInfo> GetAvailableLiveBackgrounds() {
+        List<LiveBackgroundPackInfo> packs = new() {
+            new LiveBackgroundPackInfo("procedural.aurora", "Northern Aurora", LiveBackgroundKind.ProceduralLive),
+            new LiveBackgroundPackInfo("procedural.ocean", "Pacific Drift", LiveBackgroundKind.ProceduralLive),
+            new LiveBackgroundPackInfo("procedural.cosmos", "Deep Starfield", LiveBackgroundKind.ProceduralLive),
+            new LiveBackgroundPackInfo("procedural.solar", "Dynamic Horizon", LiveBackgroundKind.DynamicTimeOfDay),
+        };
+
+        if (!_volumeService.HasSystemVolume) {
+            return packs;
+        }
+
+        try {
+            string dynamicDir = ResolveSystemAssetPath(OsPaths.DynamicWallpapersDirectory);
+            if (_fileSystem.DirectoryExists(dynamicDir)) {
+                string[] subDirs = _fileSystem.GetDirectories(dynamicDir);
+                for (int i = 0; i < subDirs.Length; i++) {
+                    string folder = subDirs[i];
+                    string manifestPath = folder.TrimEnd('\\', '/') + @"\manifest.txt";
+                    if (_fileSystem.FileExists(manifestPath)) {
+                        string name = Path.GetFileName(folder.TrimEnd('\\', '/'));
+                        if (!string.IsNullOrWhiteSpace(name)) {
+                            packs.Add(new LiveBackgroundPackInfo(
+                                $"dynamic.{name}",
+                                name,
+                                LiveBackgroundKind.DynamicTimeOfDay,
+                                manifestPath
+                            ));
+                        }
+                    }
+                }
+            }
+        } catch (IOException ex) {
+            _log?.Warning(LogSource, $"Failed enumerating dynamic wallpapers: {ex.Message}");
+        } catch (UnauthorizedAccessException ex) {
+            _log?.Warning(LogSource, $"Access denied enumerating dynamic wallpapers: {ex.Message}");
+        }
+
+        try {
+            string liveDir = ResolveSystemAssetPath(OsPaths.LiveWallpapersDirectory);
+            if (_fileSystem.DirectoryExists(liveDir)) {
+                string[] files = _fileSystem.GetFiles(liveDir, "*.ybg");
+                for (int i = 0; i < files.Length; i++) {
+                    string file = files[i];
+                    string stem = Path.GetFileNameWithoutExtension(file);
+                    if (!string.IsNullOrWhiteSpace(stem)) {
+                        packs.Add(new LiveBackgroundPackInfo(
+                            $"ybg.{stem}",
+                            stem,
+                            LiveBackgroundKind.YbgLoop,
+                            file
+                        ));
+                    }
+                }
+            }
+        } catch (IOException ex) {
+            _log?.Warning(LogSource, $"Failed enumerating live .ybg wallpapers: {ex.Message}");
+        } catch (UnauthorizedAccessException ex) {
+            _log?.Warning(LogSource, $"Access denied enumerating live .ybg wallpapers: {ex.Message}");
+        }
+
+        return packs;
+    }
+
+    public bool TryReadTextAsset(string path, out string content) {
+        content = string.Empty;
+        if (!_volumeService.HasSystemVolume || string.IsNullOrWhiteSpace(path)) {
+            return false;
+        }
+
+        string resolved = ResolveSystemAssetPath(path.Trim());
+        try {
+            if (!_fileSystem.FileExists(resolved)) {
+                return false;
+            }
+            long len = _fileSystem.GetFileLength(resolved);
+            if (len <= 0 || len > 128 * 1024) {
+                return false;
+            }
+            content = _fileSystem.ReadAllText(resolved);
+            return true;
+        } catch (IOException ex) {
+            _log?.Warning(LogSource, $"I/O error reading text asset '{resolved}': {ex.Message}");
+            return false;
+        } catch (UnauthorizedAccessException ex) {
+            _log?.Warning(LogSource, $"Access denied reading text asset '{resolved}': {ex.Message}");
+            return false;
+        }
+    }
+
+    public bool TryReadBinaryAsset(string path, long maxBytes, out byte[] bytes, out string error) {
+        bytes = Array.Empty<byte>();
+        error = string.Empty;
+        if (!_volumeService.HasSystemVolume) {
+            error = "No system volume mounted.";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(path)) {
+            error = "Asset path is empty.";
+            return false;
+        }
+
+        long limit = maxBytes > 0 ? Math.Min(maxBytes, MaxAssetFileBytes) : MaxAssetFileBytes;
+        string resolved = ResolveSystemAssetPath(path.Trim());
+        try {
+            if (!_fileSystem.FileExists(resolved)) {
+                error = $"Asset '{resolved}' not found.";
+                return false;
+            }
+            long len = _fileSystem.GetFileLength(resolved);
+            if (len <= 0 || len > limit) {
+                error = $"Asset '{resolved}' size ({len} bytes) outside allowed range (1..{limit}).";
+                return false;
+            }
+            bytes = _fileSystem.ReadAllBytes(resolved);
+            return true;
+        } catch (IOException ex) {
+            error = ex.Message;
+            _log?.Warning(LogSource, $"I/O error reading binary asset '{resolved}': {ex.Message}");
+            return false;
+        } catch (UnauthorizedAccessException ex) {
+            error = ex.Message;
+            _log?.Warning(LogSource, $"Access denied reading binary asset '{resolved}': {ex.Message}");
+            return false;
+        }
     }
 
     /* :: :: Background Settings :: END :: */
@@ -475,13 +655,21 @@ public sealed class AssetService : IAssetService {
         string modeKey,
         string colorKey,
         string pathKey,
+        string livePackKey,
         uint defaultColor,
         string defaultPath
     ) {
         string modeRaw = _registry.GetString(modeKey, "Image");
-        BackgroundMode mode = string.Equals(modeRaw, "SolidColor", StringComparison.OrdinalIgnoreCase)
-            ? BackgroundMode.SolidColor
-            : BackgroundMode.Image;
+        BackgroundMode mode;
+        if (string.Equals(modeRaw, "SolidColor", StringComparison.OrdinalIgnoreCase)) {
+            mode = BackgroundMode.SolidColor;
+        } else if (string.Equals(modeRaw, "DynamicTimeOfDay", StringComparison.OrdinalIgnoreCase)) {
+            mode = BackgroundMode.DynamicTimeOfDay;
+        } else if (string.Equals(modeRaw, "LiveAnimated", StringComparison.OrdinalIgnoreCase)) {
+            mode = BackgroundMode.LiveAnimated;
+        } else {
+            mode = BackgroundMode.Image;
+        }
 
         string colorRaw = _registry.GetString(colorKey, string.Empty);
         uint colorArgb = TryParseHexColor(colorRaw, out uint parsedArgb, out _) ? parsedArgb : defaultColor;
@@ -491,7 +679,50 @@ public sealed class AssetService : IAssetService {
             wallpaperPath = defaultPath;
         }
 
-        return new BackgroundSettings(mode, colorArgb, wallpaperPath.Trim());
+        string livePackId = _registry.GetString(livePackKey, "procedural.aurora");
+        if (string.IsNullOrWhiteSpace(livePackId)) {
+            livePackId = mode == BackgroundMode.DynamicTimeOfDay ? "procedural.solar" : "procedural.aurora";
+        }
+
+        string behaviorRaw = _registry.GetString(OsRegistryKeys.LiveDesktopBehavior, "SettleOnUnlock");
+        LiveDesktopBehavior behavior = string.Equals(behaviorRaw, "AlwaysAnimate", StringComparison.OrdinalIgnoreCase)
+            ? LiveDesktopBehavior.AlwaysAnimate
+            : LiveDesktopBehavior.SettleOnUnlock;
+
+        int targetFps = Math.Clamp(_registry.GetInt(OsRegistryKeys.LiveTargetFps, 15), 5, 30);
+
+        return new BackgroundSettings(mode, colorArgb, wallpaperPath.Trim(), livePackId.Trim(), behavior, targetFps);
+    }
+
+    private bool SetLiveBackground(
+        string modeKey,
+        string livePackKey,
+        string packId,
+        BackgroundMode mode,
+        string targetName,
+        out string error
+    ) {
+        if (mode != BackgroundMode.LiveAnimated && mode != BackgroundMode.DynamicTimeOfDay) {
+            error = "Live background mode must be LiveAnimated or DynamicTimeOfDay.";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(packId)) {
+            error = "Live background pack ID cannot be empty.";
+            return false;
+        }
+
+        string trimmed = packId.Trim();
+        string modeValue = mode == BackgroundMode.DynamicTimeOfDay ? "DynamicTimeOfDay" : "LiveAnimated";
+        _registry.SetString(modeKey, modeValue);
+        _registry.SetString(livePackKey, trimmed);
+        if (!_registry.IsVolatileFallback && !_registry.Save()) {
+            _log?.Warning(LogSource, $"Updated {targetName} live background in memory, but failed to persist registry.");
+        } else {
+            _log?.Info(LogSource, $"Set {targetName} background to {modeValue} ('{trimmed}').");
+        }
+
+        error = string.Empty;
+        return true;
     }
 
     private bool SetBackgroundImage(

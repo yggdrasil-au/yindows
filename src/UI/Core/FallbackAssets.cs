@@ -185,4 +185,53 @@ public static class FallbackAssets {
     }
 
     /* :: :: Fallback Icons :: END :: */
+    // //
+    /* :: :: Bilinear Sampling :: START :: */
+
+    public static int SampleBilinearPremultiplied(int p00, int p10, int p01, int p11, int fx, int fy) {
+        long fxInv = 256 - fx;
+        long fyInv = 256 - fy;
+        long w00 = fxInv * fyInv;
+        long w10 = fx * fyInv;
+        long w01 = fxInv * fy;
+        long w11 = (long)fx * fy;
+
+        long a00 = (uint)p00 >> 24;
+        long a10 = (uint)p10 >> 24;
+        long a01 = (uint)p01 >> 24;
+        long a11 = (uint)p11 >> 24;
+
+        long aw00 = a00 * w00;
+        long aw10 = a10 * w10;
+        long aw01 = a01 * w01;
+        long aw11 = a11 * w11;
+
+        long aSum = aw00 + aw10 + aw01 + aw11;
+        int outA = (int)((aSum + 32768L) >> 16);
+        if (outA <= 0 || aSum <= 0) {
+            return 0;
+        }
+
+        long rPre = ((p00 >> 16) & 0xFF) * aw00
+            + ((p10 >> 16) & 0xFF) * aw10
+            + ((p01 >> 16) & 0xFF) * aw01
+            + ((p11 >> 16) & 0xFF) * aw11;
+        long gPre = ((p00 >> 8) & 0xFF) * aw00
+            + ((p10 >> 8) & 0xFF) * aw10
+            + ((p01 >> 8) & 0xFF) * aw01
+            + ((p11 >> 8) & 0xFF) * aw11;
+        long bPre = (p00 & 0xFF) * aw00
+            + (p10 & 0xFF) * aw10
+            + (p01 & 0xFF) * aw01
+            + (p11 & 0xFF) * aw11;
+
+        long half = aSum / 2;
+        int outR = (int)Math.Clamp((rPre + half) / aSum, 0, 255);
+        int outG = (int)Math.Clamp((gPre + half) / aSum, 0, 255);
+        int outB = (int)Math.Clamp((bPre + half) / aSum, 0, 255);
+
+        return (outA << 24) | (outR << 16) | (outG << 8) | outB;
+    }
+
+    /* :: :: Bilinear Sampling :: END :: */
 }

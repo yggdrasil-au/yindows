@@ -115,12 +115,35 @@ public interface ITimeService {
 public enum BackgroundMode {
     Image,
     SolidColor,
+    DynamicTimeOfDay,
+    LiveAnimated,
 }
+
+public enum LiveDesktopBehavior {
+    SettleOnUnlock,
+    AlwaysAnimate,
+}
+
+public enum LiveBackgroundKind {
+    ProceduralLive,
+    DynamicTimeOfDay,
+    YbgLoop,
+}
+
+public sealed record LiveBackgroundPackInfo(
+    string Id,
+    string DisplayName,
+    LiveBackgroundKind Kind,
+    string? FilePath = null
+);
 
 public sealed record BackgroundSettings(
     BackgroundMode Mode,
     uint SolidColorArgb,
-    string WallpaperPath
+    string WallpaperPath,
+    string LivePackId = "procedural.aurora",
+    LiveDesktopBehavior DesktopBehavior = LiveDesktopBehavior.SettleOnUnlock,
+    int TargetFps = 15
 );
 
 public enum UiAssetKind {
@@ -149,6 +172,32 @@ public interface IAssetService {
     bool SetDesktopBackgroundColor(string hexColor, out string error);
     bool SetLockBackgroundImage(string path, out string error);
     bool SetLockBackgroundColor(string hexColor, out string error);
+    bool SetDesktopLiveBackground(string packId, BackgroundMode mode, out string error) {
+        error = "Live backgrounds are not supported by this asset service.";
+        return false;
+    }
+    bool SetLockLiveBackground(string packId, BackgroundMode mode, out string error) {
+        error = "Live backgrounds are not supported by this asset service.";
+        return false;
+    }
+    bool SetLiveDesktopBehavior(LiveDesktopBehavior behavior, out string error) {
+        error = "Live background behavior is not supported by this asset service.";
+        return false;
+    }
+    bool SetLiveTargetFps(int fps, out string error) {
+        error = "Live background FPS configuration is not supported by this asset service.";
+        return false;
+    }
+    IReadOnlyList<LiveBackgroundPackInfo> GetAvailableLiveBackgrounds() => Array.Empty<LiveBackgroundPackInfo>();
+    bool TryReadTextAsset(string path, out string content) {
+        content = string.Empty;
+        return false;
+    }
+    bool TryReadBinaryAsset(string path, long maxBytes, out byte[] bytes, out string error) {
+        bytes = Array.Empty<byte>();
+        error = "Binary asset reads are not supported by this asset service.";
+        return false;
+    }
     AssetLoadResult LoadFontBytes();
     AssetLoadResult LoadCursorImage();
     AssetLoadResult LoadStartLogoImage();

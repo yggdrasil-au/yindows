@@ -8,6 +8,9 @@ public static class OsPaths {
     public const string WindowsDirectory = @"C:\Windows";
     public const string YindowsDirectory = @"C:\Yindows";
     public const string ConfigDirectory = @"C:\Yindows\Config";
+    public const string WallpapersDirectory = @"C:\Yindows\Wallpapers";
+    public const string DynamicWallpapersDirectory = @"C:\Yindows\Wallpapers\Dynamic";
+    public const string LiveWallpapersDirectory = @"C:\Yindows\Wallpapers\Live";
     public const string PackagesDirectory = @"C:\Yindows\Packages";
     public const string CompatDirectory = @"C:\Yindows\Compat";
 

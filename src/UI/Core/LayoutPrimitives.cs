@@ -415,7 +415,9 @@ public enum DesktopHitTarget {
     StartButton,
     LockAction,
     SignOutAction,
+    BootMenuAction,
     ReturnToPreOsAction,
+    RestartAction,
     ShutdownAction,
     StartMenuBody,
     OutsideStartMenu,
@@ -435,16 +437,21 @@ public sealed class DesktopLayout {
         int headerFontSize,
         int trayRightMargin,
         int userBadgeRadius,
+        int quickActionButtonSize,
         UiRect screenBounds,
         UiRect taskbarRect,
         UiRect startButtonRect,
         UiRect trayClockRect,
         UiRect startMenuRect,
+        UiRect startHeaderRect,
+        UiRect startFooterRect,
         UiRect startRailRect,
         UiRect userBadgeRect,
         UiRect lockButtonRect,
         UiRect signOutButtonRect,
+        UiRect bootMenuButtonRect,
         UiRect returnToPreOsButtonRect,
+        UiRect restartButtonRect,
         UiRect shutdownButtonRect,
         UiRect appsPlaceholderRect
     ) {
@@ -458,16 +465,21 @@ public sealed class DesktopLayout {
         HeaderFontSize = headerFontSize;
         TrayRightMargin = trayRightMargin;
         UserBadgeRadius = userBadgeRadius;
+        QuickActionButtonSize = quickActionButtonSize;
         ScreenBounds = screenBounds;
         TaskbarRect = taskbarRect;
         StartButtonRect = startButtonRect;
         TrayClockRect = trayClockRect;
         StartMenuRect = startMenuRect;
+        StartHeaderRect = startHeaderRect;
+        StartFooterRect = startFooterRect;
         StartRailRect = startRailRect;
         UserBadgeRect = userBadgeRect;
         LockButtonRect = lockButtonRect;
         SignOutButtonRect = signOutButtonRect;
+        BootMenuButtonRect = bootMenuButtonRect;
         ReturnToPreOsButtonRect = returnToPreOsButtonRect;
+        RestartButtonRect = restartButtonRect;
         ShutdownButtonRect = shutdownButtonRect;
         AppsPlaceholderRect = appsPlaceholderRect;
     }
@@ -486,16 +498,21 @@ public sealed class DesktopLayout {
     public int HeaderFontSize { get; }
     public int TrayRightMargin { get; }
     public int UserBadgeRadius { get; }
+    public int QuickActionButtonSize { get; }
     public UiRect ScreenBounds { get; }
     public UiRect TaskbarRect { get; }
     public UiRect StartButtonRect { get; }
     public UiRect TrayClockRect { get; }
     public UiRect StartMenuRect { get; }
+    public UiRect StartHeaderRect { get; }
+    public UiRect StartFooterRect { get; }
     public UiRect StartRailRect { get; }
     public UiRect UserBadgeRect { get; }
     public UiRect LockButtonRect { get; }
     public UiRect SignOutButtonRect { get; }
+    public UiRect BootMenuButtonRect { get; }
     public UiRect ReturnToPreOsButtonRect { get; }
+    public UiRect RestartButtonRect { get; }
     public UiRect ShutdownButtonRect { get; }
     public UiRect AppsPlaceholderRect { get; }
 
@@ -515,13 +532,12 @@ public sealed class DesktopLayout {
         int startLogoSize = UiScaling.Scale(20, scale);
         int trayWidth = UiScaling.Scale(156, scale);
         int trayRightMargin = UiScaling.Scale(14, scale);
-        int startMenuWidth = UiScaling.Scale(460, scale);
-        int startMenuHeight = UiScaling.Scale(350, scale);
-        int startRailWidth = UiScaling.Scale(192, scale);
-        int railPadding = UiScaling.Scale(12, scale);
-        int railItemHeight = UiScaling.Scale(36, scale);
-        int railItemGap = UiScaling.Scale(6, scale);
-        int badgeHeight = UiScaling.Scale(44, scale);
+        int startMenuWidth = UiScaling.Scale(560, scale);
+        int startMenuHeight = UiScaling.Scale(430, scale);
+        int pad = UiScaling.Scale(16, scale);
+        int headerHeight = UiScaling.Scale(58, scale);
+        int footerHeight = UiScaling.Scale(58, scale);
+        int badgeHeight = UiScaling.Scale(40, scale);
         int userBadgeRadius = UiScaling.Scale(14, scale);
 
         int taskbarY = safeHeight - taskbarHeight;
@@ -535,38 +551,41 @@ public sealed class DesktopLayout {
         int menuY = taskbarY - menuHeight;
         UiRect startMenuRect = new(0, menuY, menuWidth, menuHeight);
 
-        int railWidth = Math.Min(startRailWidth, menuWidth / 2);
-        UiRect startRailRect = new(0, menuY, railWidth, menuHeight);
-        int itemWidth = Math.Max(64, railWidth - railPadding * 2);
+        int clampedHeaderH = Math.Min(headerHeight, menuHeight / 3);
+        int clampedFooterH = Math.Min(footerHeight, menuHeight / 3);
+        UiRect startHeaderRect = new(0, menuY, menuWidth, clampedHeaderH);
+        UiRect startFooterRect = new(0, startMenuRect.Bottom - clampedFooterH, menuWidth, clampedFooterH);
+        UiRect startRailRect = startFooterRect;
 
-        UiRect userBadgeRect = new(railPadding, menuY + railPadding, itemWidth, badgeHeight);
+        int resolvedBadgeH = Math.Min(badgeHeight, Math.Max(20, clampedHeaderH - UiScaling.Scale(8, scale)));
+        UiRect userBadgeRect = new(
+            pad,
+            menuY + Math.Max(0, (clampedHeaderH - resolvedBadgeH) / 2),
+            Math.Max(64, menuWidth - pad * 2),
+            resolvedBadgeH
+        );
 
-        int bottomActionY = startMenuRect.Bottom - railPadding - railItemHeight;
-        UiRect shutdownButtonRect = new(railPadding, bottomActionY, itemWidth, railItemHeight);
-        UiRect returnToPreOsButtonRect = new(
-            railPadding,
-            shutdownButtonRect.Y - railItemGap - railItemHeight,
-            itemWidth,
-            railItemHeight
-        );
-        UiRect signOutButtonRect = new(
-            railPadding,
-            returnToPreOsButtonRect.Y - railItemGap - railItemHeight,
-            itemWidth,
-            railItemHeight
-        );
-        UiRect lockButtonRect = new(
-            railPadding,
-            signOutButtonRect.Y - railItemGap - railItemHeight,
-            itemWidth,
-            railItemHeight
-        );
+        int btnGap = UiScaling.Scale(14, scale);
+        int desiredBtnSize = UiScaling.Scale(40, scale);
+        int maxBtnHeight = Math.Max(20, clampedFooterH - UiScaling.Scale(12, scale));
+        int maxBtnWidth = Math.Max(20, (menuWidth - pad * 2 - btnGap * 5) / 6);
+        int btnSize = Math.Min(desiredBtnSize, Math.Min(maxBtnHeight, maxBtnWidth));
+        int totalRowWidth = btnSize * 6 + btnGap * 5;
+        int startX = Math.Max(0, (menuWidth - totalRowWidth) / 2);
+        int btnY = startFooterRect.Y + Math.Max(0, (clampedFooterH - btnSize) / 2);
+
+        UiRect lockButtonRect = new(startX + (btnSize + btnGap) * 0, btnY, btnSize, btnSize);
+        UiRect signOutButtonRect = new(startX + (btnSize + btnGap) * 1, btnY, btnSize, btnSize);
+        UiRect bootMenuButtonRect = new(startX + (btnSize + btnGap) * 2, btnY, btnSize, btnSize);
+        UiRect returnToPreOsButtonRect = new(startX + (btnSize + btnGap) * 3, btnY, btnSize, btnSize);
+        UiRect restartButtonRect = new(startX + (btnSize + btnGap) * 4, btnY, btnSize, btnSize);
+        UiRect shutdownButtonRect = new(startX + (btnSize + btnGap) * 5, btnY, btnSize, btnSize);
 
         UiRect appsPlaceholderRect = new(
-            railWidth,
-            menuY,
-            Math.Max(0, menuWidth - railWidth),
-            menuHeight
+            0,
+            startHeaderRect.Bottom,
+            menuWidth,
+            Math.Max(0, startFooterRect.Y - startHeaderRect.Bottom)
         );
 
         return new DesktopLayout(
@@ -580,16 +599,21 @@ public sealed class DesktopLayout {
             UiScaling.ScaleFont(16, scale),
             trayRightMargin,
             userBadgeRadius,
+            btnSize,
             screenBounds,
             taskbarRect,
             startButtonRect,
             trayClockRect,
             startMenuRect,
+            startHeaderRect,
+            startFooterRect,
             startRailRect,
             userBadgeRect,
             lockButtonRect,
             signOutButtonRect,
+            bootMenuButtonRect,
             returnToPreOsButtonRect,
+            restartButtonRect,
             shutdownButtonRect,
             appsPlaceholderRect
         );
@@ -610,8 +634,14 @@ public sealed class DesktopLayout {
         if (SignOutButtonRect.Contains(x, y)) {
             return DesktopHitTarget.SignOutAction;
         }
+        if (BootMenuButtonRect.Contains(x, y)) {
+            return DesktopHitTarget.BootMenuAction;
+        }
         if (ReturnToPreOsButtonRect.Contains(x, y)) {
             return DesktopHitTarget.ReturnToPreOsAction;
+        }
+        if (RestartButtonRect.Contains(x, y)) {
+            return DesktopHitTarget.RestartAction;
         }
         if (ShutdownButtonRect.Contains(x, y)) {
             return DesktopHitTarget.ShutdownAction;

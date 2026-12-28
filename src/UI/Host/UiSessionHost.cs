@@ -41,6 +41,7 @@ public sealed class UiSessionHost : IUiSessionHost {
     private readonly IRegistryService? _registryService;
     private readonly IDisplayModeController? _displayModeController;
     private readonly IBootEnvironmentService? _bootEnvironment;
+    private readonly LiveBackgroundController _liveBackground;
     private Action<BootEntry>? _onApplyBootTarget;
 
     private IUiScreen? _activeScreen;
@@ -84,6 +85,7 @@ public sealed class UiSessionHost : IUiSessionHost {
         _displayModeController = displayModeController;
         _bootEnvironment = bootEnvironment;
         _onApplyBootTarget = onApplyBootTarget;
+        _liveBackground = new LiveBackgroundController(log);
     }
 
     public void SetBootTargetHandler(Action<BootEntry>? handler) {
@@ -156,11 +158,30 @@ public sealed class UiSessionHost : IUiSessionHost {
         UiTransitionRequest request = _activeScreen.Update(input, localNow);
 
         switch (request.Intent) {
+            case UiTransitionIntent.ShowBootMenu:
+                _log?.Info("UiSessionHost", $"Opening Boot Manager: {request.Reason ?? "requested"}.");
+                _windowManager?.CloseAll();
+                if (_sessionManager.State == SessionState.Active) {
+                    _sessionManager.Lock();
+                }
+                if (_bootEnvironment is not null) {
+                    SwitchToScreen(ScreenKind.BootMenu);
+                    break;
+                }
+                StopSession();
+                return UiHostAction.ReturnToPreOs;
+
             case UiTransitionIntent.ReturnToPreOs:
                 _log?.Info("UiSessionHost", $"Returning to PreOs: {request.Reason ?? "requested"}.");
                 _windowManager?.CloseAll();
                 StopSession();
                 return UiHostAction.ReturnToPreOs;
+
+            case UiTransitionIntent.Reboot:
+                _log?.Info("UiSessionHost", $"Initiating reboot: {request.Reason ?? "requested"}.");
+                _windowManager?.CloseAll();
+                StopSession();
+                return UiHostAction.Reboot;
 
             case UiTransitionIntent.Shutdown:
                 _log?.Info("UiSessionHost", $"Initiating shutdown: {request.Reason ?? "requested"}.");
@@ -258,7 +279,16 @@ public sealed class UiSessionHost : IUiSessionHost {
 
         IUiScreen nextScreen;
         if (targetKind == ScreenKind.Desktop) {
-            DesktopView desktop = new(_sessionManager, _assetService, _log, _appRegistry, _windowManager, _timeService, _bootEnvironment);
+            DesktopView desktop = new(
+                _sessionManager,
+                _assetService,
+                _log,
+                _appRegistry,
+                _windowManager,
+                _timeService,
+                _bootEnvironment,
+                _liveBackground
+            );
             _desktopView = desktop;
             nextScreen = desktop;
             UpdateWindowWorkArea();
@@ -266,8 +296,8 @@ public sealed class UiSessionHost : IUiSessionHost {
             _desktopView = null;
             nextScreen = targetKind switch {
                 ScreenKind.BootMenu when _bootEnvironment is not null => new BootMenuView(_bootEnvironment, HandleBootTargetApplied, _log),
-                ScreenKind.LockScreen => new LockScreenView(_assetService, _log, _timeService),
-                ScreenKind.LoginScreen => new LoginScreenView(_accountService, _sessionManager, _assetService, _log),
+                ScreenKind.LockScreen => new LockScreenView(_assetService, _log, _timeService, _liveBackground),
+                ScreenKind.LoginScreen => new LoginScreenView(_accountService, _sessionManager, _assetService, _log, _liveBackground, _timeService),
                 _ => throw new ArgumentOutOfRangeException(nameof(targetKind), "Unknown UI screen kind."),
             };
         }

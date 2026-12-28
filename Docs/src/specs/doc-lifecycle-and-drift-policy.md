@@ -5,7 +5,7 @@
 
 Documentation under `Docs/src/` is partitioned strictly by lifecycle stage so readers never mistake exploratory concepts for implemented behavior.
 
-## Five-Part Partition Rules
+## Six-Part Partition Rules
 
 | Directory | Purpose | Allowed Content |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ Documentation under `Docs/src/` is partitioned strictly by lifecycle stage so re
 | `Docs/src/architecture/` | Contracts & ADRs | Stable dependency rules, state machines, disk/file formats, interface seams, and accepted ADRs. |
 | `Docs/src/concepts/` | Exploratory designs | Future post-Phase 1 proposals. **Every chapter must display a top `Status: Concept / Exploratory — Not Implemented in Phase 1` banner.** |
 | `Docs/src/specs/` | Governance & EGM | Repository policies, single-source coding standards, and published EGM RFCs and formal design specs. |
+| `Docs/src/referenceMaterials/` | External reference study | Conceptual/educational guides and verified file indexes for `.ignore/` corpora (no proprietary source code). **Every chapter must display a top `Status: Reference Material — Conceptual & Educational Only` banner.** |
 
 ## Anti-Drift Requirements
 

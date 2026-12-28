@@ -19,6 +19,7 @@ internal static class Program {
     private const int WallpaperWidth = 1920;
     private const int WallpaperHeight = 1080;
     private const int IconSize = 32;
+    private const int StartLogoSize = 64;
     private const string ManifestFileName = ".yggdrasil-seed-manifest.txt";
 
     private const uint ImageCursor = 2;
@@ -82,7 +83,7 @@ internal static class Program {
             stagedPaths,
             Path.Combine(windowsDir, "System32", "@WLOGO_96x96.png"),
             @"Windows\System32\start_logo.png",
-            path => RenderScaledPng(path, IconSize, IconSize)
+            path => RenderScaledPng(path, StartLogoSize, StartLogoSize)
         );
 
         string manifestContent = stagedPaths.Count == 0
@@ -136,7 +137,7 @@ internal static class Program {
         CopyLive(Path.Combine(windowsDir, "Web", "Wallpaper", "Windows", "img0.jpg"), @"Windows\Web\Wallpaper\Windows\img0.png", path => RenderCoverPng(path, WallpaperWidth, WallpaperHeight));
         CopyLive(Path.Combine(windowsDir, "Web", "Screen", "img100.jpg"), @"Windows\Web\Screen\img100.png", path => RenderCoverPng(path, WallpaperWidth, WallpaperHeight));
         CopyLive(Path.Combine(windowsDir, "Cursors", "aero_arrow.cur"), @"Windows\Cursors\aero_arrow.png", path => RenderCursorPng(path, IconSize));
-        CopyLive(Path.Combine(windowsDir, "System32", "@WLOGO_96x96.png"), @"Windows\System32\start_logo.png", path => RenderScaledPng(path, IconSize, IconSize));
+        CopyLive(Path.Combine(windowsDir, "System32", "@WLOGO_96x96.png"), @"Windows\System32\start_logo.png", path => RenderScaledPng(path, StartLogoSize, StartLogoSize));
 
         Console.WriteLine($"[AssetSeeder] Mirrored {stagedPaths.Count} live backup asset(s) to {liveAssetsDir}");
     }

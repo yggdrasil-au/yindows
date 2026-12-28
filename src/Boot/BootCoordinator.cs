@@ -31,6 +31,7 @@ public sealed class BootCoordinator {
 
     private const string LogSource = "BootCoordinator";
     private const string HaltedScreenMessage = "It is now safe to turn off your computer.";
+    private const string RebootingScreenMessage = "Restarting computer...";
     private const string DisplayWidthRegistryKey = @"HKLM\System\Display\Width";
     private const string DisplayHeightRegistryKey = @"HKLM\System\Display\Height";
     private const string DisplayScaleRegistryKey = @"HKLM\System\Display\ScalePercent";
@@ -161,6 +162,15 @@ public sealed class BootCoordinator {
                 _services.Log.Info(LogSource, "Returning from Graphical OS to PreOs shell.");
                 _services.UiSessionHost.StopSession();
                 EnterPreOsMode();
+                return;
+            } else if (action == UiHostAction.Reboot) {
+                _services.Log.Info(LogSource, "Reboot requested from Graphical OS.");
+                _services.UiSessionHost.StopSession();
+                FlushPersistentState();
+                _services.DisplayMode.EnterHaltedScreen(RebootingScreenMessage);
+                _services.Power.Reboot();
+                _mode = KernelMode.Halted;
+                _stopKernel();
                 return;
             } else if (action == UiHostAction.Shutdown) {
                 _services.Log.Info(LogSource, "Shutdown requested from Graphical OS.");

@@ -17,9 +17,13 @@ public static class OsRegistryKeys {
     public const string DesktopBackgroundMode = @"HKLM\System\Desktop\BackgroundMode";
     public const string DesktopBackgroundColor = @"HKLM\System\Desktop\BackgroundColor";
     public const string DesktopWallpaperPath = @"HKLM\System\Desktop\WallpaperPath";
+    public const string DesktopLivePackId = @"HKLM\System\Desktop\LivePackId";
     public const string LockBackgroundMode = @"HKLM\System\LockScreen\BackgroundMode";
     public const string LockBackgroundColor = @"HKLM\System\LockScreen\BackgroundColor";
     public const string LockWallpaperPath = @"HKLM\System\LockScreen\WallpaperPath";
+    public const string LockLivePackId = @"HKLM\System\LockScreen\LivePackId";
+    public const string LiveDesktopBehavior = @"HKLM\System\Personalization\LiveDesktopBehavior";
+    public const string LiveTargetFps = @"HKLM\System\Personalization\LiveTargetFps";
     public const string DisplayWidth = @"HKLM\System\Display\Width";
     public const string DisplayHeight = @"HKLM\System\Display\Height";
     public const string DisplayScalePercent = @"HKLM\System\Display\ScalePercent";
@@ -326,9 +330,13 @@ public sealed class OsRegistryService : IRegistryService {
         EnsureDefaultString(OsRegistryKeys.DesktopBackgroundMode, "Image");
         EnsureDefaultString(OsRegistryKeys.DesktopBackgroundColor, "#005A9E");
         EnsureDefaultString(OsRegistryKeys.DesktopWallpaperPath, OsPaths.DesktopWallpaperPath);
+        EnsureDefaultString(OsRegistryKeys.DesktopLivePackId, "procedural.aurora");
         EnsureDefaultString(OsRegistryKeys.LockBackgroundMode, "Image");
         EnsureDefaultString(OsRegistryKeys.LockBackgroundColor, "#004275");
         EnsureDefaultString(OsRegistryKeys.LockWallpaperPath, OsPaths.LockWallpaperPath);
+        EnsureDefaultString(OsRegistryKeys.LockLivePackId, "procedural.aurora");
+        EnsureDefaultString(OsRegistryKeys.LiveDesktopBehavior, "SettleOnUnlock");
+        EnsureDefaultInt(OsRegistryKeys.LiveTargetFps, 15);
     }
 
     private void EnsureRequiredNonTimeZoneDefaults() {

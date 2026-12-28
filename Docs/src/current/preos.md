@@ -35,7 +35,8 @@ When `Contracts.OS` services are wired, `PreOsShell` exposes OS management under
 - `os timezone list | current | set <index|ID> | format 12|24` — views or updates the active Windows timezone and 12-hour/24-hour clock format via `ITimeService`.
 - `os reg list [prefix] | get <key> | set <key> <type:value> | del <key>` — inspects and edits `OsRegistry` (`str`, `int`, `bool`).
 - `os user list | add <name> [password] | passwd <name> [newPassword] | del <name>` — manages local accounts via `IAccountService`.
-- `os wallpaper desktop|lock image <path> | color <#RRGGBB>` — configures Desktop and Lock Screen backgrounds.
+- `os wallpaper desktop|lock image <path> | color <#RRGGBB> | live <packId> | dynamic [packId]` — configures Desktop and Lock Screen still, solid, live animated (`procedural.aurora`, `procedural.ocean`, `procedural.cosmos`, `ybg.*`), or circadian dynamic (`procedural.solar`, `dynamic.*`) backgrounds.
+- `os wallpaper behavior settle|always` & `os wallpaper fps <5..30>` — sets Desktop live motion behavior (`SettleOnUnlock` vs. `AlwaysAnimate`) and target FPS cap.
 - `os display [current | list | set <index|WxH|auto> | scale <auto|100..200>]` — inspects the active display driver (`IDisplayModes`), lists hardware modes, or selects and saves the preferred graphical OS resolution (`HKLM\System\Display\Width` / `Height`) and custom display scale (`HKLM\System\Display\ScalePercent`).
 - `os inspect <path>` — runs `IExecutableDispatcher` / `IExecutableFormatDetector` on a file and prints header and personality diagnostics.
 - `os klog [count]` — displays recent structured log entries from `IKernelLog`'s 512-entry ring buffer.

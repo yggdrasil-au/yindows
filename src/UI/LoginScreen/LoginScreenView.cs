@@ -31,12 +31,15 @@ public sealed class LoginScreenView : IUiScreen {
     private readonly ISessionManager _sessionManager;
     private readonly IAssetService _assetService;
     private readonly IKernelLog? _log;
+    private readonly LiveBackgroundController? _liveBackground;
+    private readonly ITimeService? _timeService;
 
     private readonly List<UserAccount> _accounts = new();
     private readonly StringBuilder _passwordBuffer = new();
 
     private ICompositor? _compositor;
     private bool _fullRedrawNeeded = true;
+    private bool _isLiveBackground;
     private int _selectedIndex;
     private int _scrollOffset;
     private bool _capsLockActive;
@@ -54,12 +57,16 @@ public sealed class LoginScreenView : IUiScreen {
         IAccountService accountService,
         ISessionManager sessionManager,
         IAssetService assetService,
-        IKernelLog? log = null
+        IKernelLog? log = null,
+        LiveBackgroundController? liveBackground = null,
+        ITimeService? timeService = null
     ) {
         _accountService = accountService ?? throw new ArgumentNullException(nameof(accountService));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _assetService = assetService ?? throw new ArgumentNullException(nameof(assetService));
         _log = log;
+        _liveBackground = liveBackground;
+        _timeService = timeService;
     }
 
     /* :: :: Constructor :: END :: */
@@ -208,6 +215,12 @@ public sealed class LoginScreenView : IUiScreen {
                         _compositor?.Invalidate(layout.ErrorTextRect);
                     }
                     break;
+            }
+        }
+
+        if (_isLiveBackground && _compositor is not null) {
+            if (_liveBackground is not null && _liveBackground.Tick(localNow, _compositor)) {
+                _fullRedrawNeeded = true;
             }
         }
 
@@ -492,6 +505,15 @@ public sealed class LoginScreenView : IUiScreen {
 
     private void ApplyBackground(ICompositor compositor) {
         BackgroundSettings settings = _assetService.GetLockScreenBackgroundSettings();
+        DateTime localNow = _timeService?.GetLocalNow() ?? DateTime.UtcNow;
+
+        if (_liveBackground is not null
+            && _liveBackground.ConfigureForScreen(settings, isLockedOrLogin: true, localNow, _assetService, compositor, tintOverlayArgb: FallbackAssets.ScrimDarkArgb)) {
+            _isLiveBackground = true;
+            return;
+        }
+        _isLiveBackground = false;
+
         uint fallbackColor = settings.SolidColorArgb != 0
             ? settings.SolidColorArgb
             : FallbackAssets.LockBackgroundArgb;

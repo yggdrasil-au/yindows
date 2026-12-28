@@ -67,7 +67,9 @@ public enum UiTransitionIntent {
     ShowLock,
     ShowLogin,
     ShowDesktop,
+    ShowBootMenu,
     ReturnToPreOs,
+    Reboot,
     Shutdown,
 }
 
@@ -94,6 +96,9 @@ public interface ICompositor {
     void SetCursorImage(int[] argbPixels, int width, int height);
     void SetSolidBackground(uint argb);
     void SetWallpaper(int[] argbPixels, int width, int height, uint tintOverlayArgb = 0);
+    void SetDynamicWallpaperFrame(int[] argbPixels, int width, int height, uint tintOverlayArgb = 0) {
+        SetWallpaper(argbPixels, width, height, tintOverlayArgb);
+    }
     void Invalidate(UiRect rect);
     void InvalidateAll();
     void DrawBackground(UiRect rect);

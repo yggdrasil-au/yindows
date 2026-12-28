@@ -26,6 +26,7 @@ public enum PreOsAction {
 public enum UiHostAction {
     Continue,
     ReturnToPreOs,
+    Reboot,
     Shutdown,
 }
 

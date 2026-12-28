@@ -53,12 +53,7 @@ public sealed class SharedCompositor : ICompositor {
     private bool _hasWallpaper;
     private int _solidBackgroundArgb = unchecked((int)FallbackAssets.DesktopBackgroundArgb);
 
-    private bool _hasDirtyRect;
-    private int _dirtyX0;
-    private int _dirtyY0;
-    private int _dirtyX1;
-    private int _dirtyY1;
-
+    private readonly DirtyRegionTracker _dirty = new();
     private bool _hasDrawnCursor;
     private int _lastCursorX;
     private int _lastCursorY;
@@ -84,14 +79,12 @@ public sealed class SharedCompositor : ICompositor {
 
     public int Width { get; private set; } = DefaultWidth;
     public int Height { get; private set; } = DefaultHeight;
-    public bool IsDirty => _hasDirtyRect;
+    public bool IsDirty => _dirty.HasDirty;
     public bool HasTrueTypeFont => _ttfFont is not null;
     public int? CustomScalePercent => _customScalePercent;
     public int ScalePercent => UiScaling.ResolveScalePercent(Width, Height, _customScalePercent, _physicalWidthCm, _physicalHeightCm);
 
-    public UiRect DirtyBounds => _hasDirtyRect
-        ? new UiRect(_dirtyX0, _dirtyY0, _dirtyX1 - _dirtyX0, _dirtyY1 - _dirtyY0)
-        : new UiRect(0, 0, 0, 0);
+    public UiRect DirtyBounds => _dirty.BoundingBox;
 
     public void SetScaleOverride(int? scalePercent) {
         int? normalized = scalePercent is > 0
@@ -154,6 +147,7 @@ public sealed class SharedCompositor : ICompositor {
             _hardwareCanvas = activeCanvas;
             Width = activeWidth;
             Height = activeHeight;
+            _dirty.Configure(Width, Height);
             _offscreenCanvas = new Canvas(Width, Height, ColorDepth.ColorDepth32);
             int[]? buffer = _offscreenCanvas.GetBuffer();
             if (buffer is null) {
@@ -279,6 +273,23 @@ public sealed class SharedCompositor : ICompositor {
         InvalidateAll();
     }
 
+    public void SetDynamicWallpaperFrame(int[] argbPixels, int width, int height, uint tintOverlayArgb = 0) {
+        if (argbPixels is null || width <= 0 || height <= 0 || argbPixels.Length < width * height) {
+            return;
+        }
+
+        int pixelCount = Width * Height;
+        if (_wallpaperBuffer is null || _wallpaperBuffer.Length != pixelCount) {
+            _wallpaperBuffer = new int[pixelCount];
+        }
+
+        ScaleWallpaperCoverBilinearWithOptionalTint(argbPixels, width, height, _wallpaperBuffer, Width, Height, tintOverlayArgb);
+        _lastWallpaperSource = null;
+        _lastWallpaperTintArgb = tintOverlayArgb;
+        _hasWallpaper = true;
+        InvalidateAll();
+    }
+
     public static bool TryDecodeAssetImage(
         AssetLoadResult asset,
         out int[] argbPixels,
@@ -362,51 +373,15 @@ public sealed class SharedCompositor : ICompositor {
     /* :: :: Invalidation :: START :: */
 
     public void Invalidate(UiRect rect) {
-        int x0 = Math.Clamp(rect.X, 0, Width);
-        int y0 = Math.Clamp(rect.Y, 0, Height);
-        int x1 = Math.Clamp(rect.Right, 0, Width);
-        int y1 = Math.Clamp(rect.Bottom, 0, Height);
-
-        if (x1 <= x0 || y1 <= y0) {
-            return;
-        }
-
-        if (!_hasDirtyRect) {
-            _hasDirtyRect = true;
-            _dirtyX0 = x0;
-            _dirtyY0 = y0;
-            _dirtyX1 = x1;
-            _dirtyY1 = y1;
-        } else {
-            if (x0 < _dirtyX0) {
-                _dirtyX0 = x0;
-            }
-            if (y0 < _dirtyY0) {
-                _dirtyY0 = y0;
-            }
-            if (x1 > _dirtyX1) {
-                _dirtyX1 = x1;
-            }
-            if (y1 > _dirtyY1) {
-                _dirtyY1 = y1;
-            }
-        }
+        _dirty.Invalidate(rect);
     }
 
     public void InvalidateAll() {
-        _hasDirtyRect = true;
-        _dirtyX0 = 0;
-        _dirtyY0 = 0;
-        _dirtyX1 = Width;
-        _dirtyY1 = Height;
+        _dirty.InvalidateAll();
     }
 
     private void ClearDirty() {
-        _hasDirtyRect = false;
-        _dirtyX0 = 0;
-        _dirtyY0 = 0;
-        _dirtyX1 = 0;
-        _dirtyY1 = 0;
+        _dirty.Clear();
     }
 
     /* :: :: Invalidation :: END :: */
@@ -635,7 +610,7 @@ public sealed class SharedCompositor : ICompositor {
                 int sx1 = Math.Min(sx0 + 1, srcWidth - 1);
                 int fx = sx256 & 0xFF;
 
-                int pixel = SampleBilinearPremultiplied(
+                int pixel = FallbackAssets.SampleBilinearPremultiplied(
                     argbPixels[srcRow0 + sx0],
                     argbPixels[srcRow0 + sx1],
                     argbPixels[srcRow1 + sx0],
@@ -811,11 +786,11 @@ public sealed class SharedCompositor : ICompositor {
         int clampedCursorY = Math.Clamp(cursorY, 0, Math.Max(0, Height - 1));
         bool cursorMoved = !_hasDrawnCursor || clampedCursorX != _lastCursorX || clampedCursorY != _lastCursorY;
 
-        if (!_hasDirtyRect && !cursorMoved) {
+        if (!_dirty.HasDirty && !cursorMoved) {
             return;
         }
 
-        if (_hasDirtyRect) {
+        if (_dirty.HasDirty) {
             BlitDirtyRegionToHardware();
         }
 
@@ -844,32 +819,34 @@ public sealed class SharedCompositor : ICompositor {
     /* :: :: Internal Helpers :: START :: */
 
     private void BlitDirtyRegionToHardware() {
-        if (_hardwareCanvas is null || _backBuffer is null) {
+        if (_hardwareCanvas is null || _backBuffer is null || !_dirty.HasDirty) {
             return;
         }
 
-        int dirtyW = _dirtyX1 - _dirtyX0;
-        int dirtyH = _dirtyY1 - _dirtyY0;
-        if (dirtyW <= 0 || dirtyH <= 0) {
-            return;
-        }
-
-        if (_dirtyX0 == 0 && dirtyW == Width) {
-            _hardwareCanvas.DrawArray(_backBuffer, 0, _dirtyY0, Width, dirtyH, _dirtyY0 * Width);
-            return;
-        }
-
-        int dirtyPixels = dirtyW * dirtyH;
-        if (dirtyPixels <= _dirtyScratch.Length) {
-            for (int row = 0; row < dirtyH; row++) {
-                int srcOffset = (_dirtyY0 + row) * Width + _dirtyX0;
-                Array.Copy(_backBuffer, srcOffset, _dirtyScratch, row * dirtyW, dirtyW);
+        for (int i = 0; i < _dirty.Count; i++) {
+            UiRect region = _dirty[i];
+            int dirtyW = region.Width;
+            int dirtyH = region.Height;
+            if (dirtyW <= 0 || dirtyH <= 0) {
+                continue;
             }
-            _hardwareCanvas.DrawArray(_dirtyScratch, _dirtyX0, _dirtyY0, dirtyW, dirtyH);
-            return;
-        }
 
-        _hardwareCanvas.DrawArray(_backBuffer, 0, _dirtyY0, Width, dirtyH, _dirtyY0 * Width);
+            if (region.X == 0 && dirtyW == Width) {
+                _hardwareCanvas.DrawArray(_backBuffer, 0, region.Y, Width, dirtyH, region.Y * Width);
+                continue;
+            }
+
+            int dirtyPixels = dirtyW * dirtyH;
+            if (dirtyPixels <= _dirtyScratch.Length) {
+                for (int row = 0; row < dirtyH; row++) {
+                    int srcOffset = (region.Y + row) * Width + region.X;
+                    Array.Copy(_backBuffer, srcOffset, _dirtyScratch, row * dirtyW, dirtyW);
+                }
+                _hardwareCanvas.DrawArray(_dirtyScratch, region.X, region.Y, dirtyW, dirtyH);
+            } else {
+                _hardwareCanvas.DrawArray(_backBuffer, 0, region.Y, Width, dirtyH, region.Y * Width);
+            }
+        }
     }
 
     private void RestoreBackgroundPatchIfOutsideDirtyRect(int x, int y, int patchWidth, int patchHeight) {
@@ -886,7 +863,7 @@ public sealed class SharedCompositor : ICompositor {
             return;
         }
 
-        if (_hasDirtyRect && x0 >= _dirtyX0 && x1 <= _dirtyX1 && y0 >= _dirtyY0 && y1 <= _dirtyY1) {
+        if (_dirty.ContainsRect(new UiRect(x0, y0, x1 - x0, y1 - y0))) {
             return;
         }
 
@@ -1017,6 +994,24 @@ public sealed class SharedCompositor : ICompositor {
         int dstWidth,
         int dstHeight
     ) {
+        ScaleWallpaperCoverBilinearWithOptionalTint(src, srcWidth, srcHeight, dst, dstWidth, dstHeight, 0);
+    }
+
+    private static void ScaleWallpaperCoverBilinearWithOptionalTint(
+        int[] src,
+        int srcWidth,
+        int srcHeight,
+        int[] dst,
+        int dstWidth,
+        int dstHeight,
+        uint tintOverlayArgb
+    ) {
+        int tintAlpha = (int)(tintOverlayArgb >> 24);
+        int tintInvAlpha = 255 - tintAlpha;
+        int tintR = (int)((tintOverlayArgb >> 16) & 0xFFu);
+        int tintG = (int)((tintOverlayArgb >> 8) & 0xFFu);
+        int tintB = (int)(tintOverlayArgb & 0xFFu);
+
         // Compute centered aspect-preserving cover crop so wallpapers never stretch awkwardly.
         long srcLeft = 0;
         long srcTop = 0;
@@ -1066,6 +1061,15 @@ public sealed class SharedCompositor : ICompositor {
                 int g = (((p00 >> 8) & 0xFF) * w00 + ((p10 >> 8) & 0xFF) * w10 + ((p01 >> 8) & 0xFF) * w01 + ((p11 >> 8) & 0xFF) * w11 + 32768) >> 16;
                 int b = ((p00 & 0xFF) * w00 + (p10 & 0xFF) * w10 + (p01 & 0xFF) * w01 + (p11 & 0xFF) * w11 + 32768) >> 16;
 
+                if (tintAlpha != 0) {
+                    int br = tintR * tintAlpha + r * tintInvAlpha + 128;
+                    int bg = tintG * tintAlpha + g * tintInvAlpha + 128;
+                    int bb = tintB * tintAlpha + b * tintInvAlpha + 128;
+                    r = (br + (br >> 8)) >> 8;
+                    g = (bg + (bg >> 8)) >> 8;
+                    b = (bb + (bb >> 8)) >> 8;
+                }
+
                 dst[dstRow + dx] = unchecked((int)0xFF000000u) | (r << 16) | (g << 8) | b;
             }
         }
@@ -1097,7 +1101,7 @@ public sealed class SharedCompositor : ICompositor {
                 int sx1 = Math.Min(sx0 + 1, maxSrcX);
                 int fx = sx256 & 0xFF;
 
-                dst[dstRow + dx] = SampleBilinearPremultiplied(
+                dst[dstRow + dx] = FallbackAssets.SampleBilinearPremultiplied(
                     src[srcRow0 + sx0],
                     src[srcRow0 + sx1],
                     src[srcRow1 + sx0],
@@ -1107,46 +1111,6 @@ public sealed class SharedCompositor : ICompositor {
                 );
             }
         }
-    }
-
-    private static int SampleBilinearPremultiplied(int p00, int p10, int p01, int p11, int fx, int fy) {
-        int fxInv = 256 - fx;
-        int fyInv = 256 - fy;
-        int w00 = fxInv * fyInv;
-        int w10 = fx * fyInv;
-        int w01 = fxInv * fy;
-        int w11 = fx * fy;
-
-        int a00 = p00 >>> 24;
-        int a10 = p10 >>> 24;
-        int a01 = p01 >>> 24;
-        int a11 = p11 >>> 24;
-
-        int aSum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
-        int outA = (aSum + 32768) >> 16;
-        if (outA <= 0) {
-            return 0;
-        }
-
-        int rPre = ((p00 >> 16) & 0xFF) * a00 * w00
-            + ((p10 >> 16) & 0xFF) * a10 * w10
-            + ((p01 >> 16) & 0xFF) * a01 * w01
-            + ((p11 >> 16) & 0xFF) * a11 * w11;
-        int gPre = ((p00 >> 8) & 0xFF) * a00 * w00
-            + ((p10 >> 8) & 0xFF) * a10 * w10
-            + ((p01 >> 8) & 0xFF) * a01 * w01
-            + ((p11 >> 8) & 0xFF) * a11 * w11;
-        int bPre = (p00 & 0xFF) * a00 * w00
-            + (p10 & 0xFF) * a10 * w10
-            + (p01 & 0xFF) * a01 * w01
-            + (p11 & 0xFF) * a11 * w11;
-
-        int half = aSum / 2;
-        int outR = Math.Clamp((rPre + half) / aSum, 0, 255);
-        int outG = Math.Clamp((gPre + half) / aSum, 0, 255);
-        int outB = Math.Clamp((bPre + half) / aSum, 0, 255);
-
-        return (outA << 24) | (outR << 16) | (outG << 8) | outB;
     }
 
     private static bool TryReadPngDimensions(byte[] bytes, out int width, out int height) {

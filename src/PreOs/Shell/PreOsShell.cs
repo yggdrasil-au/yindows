@@ -367,6 +367,10 @@ public sealed class PreOsShell : IPreOsHost {
         ShellOutput.WriteLine("  user del <name>                             Delete a local user account");
         ShellOutput.WriteLine("  wallpaper desktop|lock image <path>         Set background image path");
         ShellOutput.WriteLine("  wallpaper desktop|lock color <#RRGGBB>      Set solid background color");
+        ShellOutput.WriteLine("  wallpaper desktop|lock live <packId>        Set live scene (procedural.aurora|ocean|cosmos|ybg.*)");
+        ShellOutput.WriteLine("  wallpaper desktop|lock dynamic [packId]     Set time-of-day dynamic scene (default procedural.solar)");
+        ShellOutput.WriteLine("  wallpaper behavior settle|always            Set Desktop live background behavior");
+        ShellOutput.WriteLine("  wallpaper fps <5..30>                       Set live background target FPS");
         ShellOutput.WriteLine("  display [list | current | set <idx|WxH|auto> | scale <auto|100..200>]  Inspect or configure display");
         ShellOutput.WriteLine("  inspect <path>                              Inspect executable binary header");
         ShellOutput.WriteLine("  klog [count]                                Show recent kernel log entries");
@@ -690,6 +694,34 @@ public sealed class PreOsShell : IPreOsHost {
 
         SplitFirstToken(arguments, out string targetRaw, out string actionRest);
         string target = targetRaw.ToLowerInvariant();
+        if (target == "behavior") {
+            string behaviorArg = actionRest.Trim().ToLowerInvariant();
+            if (behaviorArg != "settle" && behaviorArg != "always") {
+                ShellOutput.WriteLine("Usage: wallpaper behavior settle|always");
+                return;
+            }
+            string behaviorValue = behaviorArg == "always" ? "AlwaysAnimate" : "SettleOnUnlock";
+            _registryService.SetString(@"HKLM\System\Personalization\LiveDesktopBehavior", behaviorValue);
+            bool saved = _registryService.Save();
+            ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                ? $"Updated desktop live background behavior to {behaviorValue} and saved."
+                : $"Updated desktop live background behavior to {behaviorValue} in volatile memory.");
+            return;
+        }
+
+        if (target == "fps") {
+            if (!int.TryParse(actionRest.Trim(), out int fps) || fps < 5 || fps > 30) {
+                ShellOutput.WriteLine("Usage: wallpaper fps <5..30>");
+                return;
+            }
+            _registryService.SetInt(@"HKLM\System\Personalization\LiveTargetFps", fps);
+            bool saved = _registryService.Save();
+            ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                ? $"Updated live background target FPS to {fps} and saved."
+                : $"Updated live background target FPS to {fps} in volatile memory.");
+            return;
+        }
+
         string? registryPrefix = target switch {
             "desktop" => DesktopRegistryPrefix,
             "lock" => LockScreenRegistryPrefix,
@@ -697,13 +729,35 @@ public sealed class PreOsShell : IPreOsHost {
         };
 
         if (registryPrefix is null || string.IsNullOrWhiteSpace(actionRest)) {
-            ShellOutput.WriteLine("Usage: wallpaper desktop|lock image <path> | color <#RRGGBB>");
+            ShellOutput.WriteLine("Usage: wallpaper desktop|lock image <path> | color <#RRGGBB> | live <packId> | dynamic [packId]");
             return;
         }
 
         SplitFirstToken(actionRest, out string modeRaw, out string valueRest);
         string mode = modeRaw.ToLowerInvariant();
         string value = Unquote(valueRest.Trim());
+
+        if (mode == "live") {
+            string packId = value.Length > 0 ? value : "procedural.aurora";
+            _registryService.SetString($@"{registryPrefix}\BackgroundMode", "LiveAnimated");
+            _registryService.SetString($@"{registryPrefix}\LivePackId", packId);
+            bool saved = _registryService.Save();
+            ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                ? $"Updated {target} live background to '{packId}' and saved."
+                : $"Updated {target} live background to '{packId}' in volatile memory.");
+            return;
+        }
+
+        if (mode == "dynamic") {
+            string packId = value.Length > 0 ? value : "procedural.solar";
+            _registryService.SetString($@"{registryPrefix}\BackgroundMode", "DynamicTimeOfDay");
+            _registryService.SetString($@"{registryPrefix}\LivePackId", packId);
+            bool saved = _registryService.Save();
+            ShellOutput.WriteLine(saved && !_registryService.IsVolatileFallback
+                ? $"Updated {target} dynamic background to '{packId}' and saved."
+                : $"Updated {target} dynamic background to '{packId}' in volatile memory.");
+            return;
+        }
 
         if (mode == "image") {
             if (value.Length == 0) {
@@ -750,7 +804,10 @@ public sealed class PreOsShell : IPreOsHost {
         string mode = _registryService.GetString($@"{prefix}\BackgroundMode", "Image");
         string color = _registryService.GetString($@"{prefix}\BackgroundColor", "#005A9E");
         string path = _registryService.GetString($@"{prefix}\WallpaperPath", string.Empty);
-        ShellOutput.WriteLine($"{label,-10}: Mode={mode}, Color={color}, Path={path}");
+        string livePack = _registryService.GetString($@"{prefix}\LivePackId", "procedural.aurora");
+        string behavior = _registryService.GetString(@"HKLM\System\Personalization\LiveDesktopBehavior", "SettleOnUnlock");
+        int fps = _registryService.GetInt(@"HKLM\System\Personalization\LiveTargetFps", 15);
+        ShellOutput.WriteLine($"{label,-10}: Mode={mode}, Color={color}, Path={path}, LivePack={livePack}, Behavior={behavior}, Fps={fps}");
     }
 
     private void ExecuteInspectCommand(string arguments) {

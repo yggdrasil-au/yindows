@@ -31,6 +31,13 @@ public sealed class SettingsClient : IWindowClient {
     private const int StatusTimeoutSeconds = 5;
 
     private static readonly int?[] ScaleOptions = { null, 100, 125, 150, 175, 200 };
+    private static readonly int[] LiveFpsOptions = { 10, 15, 20, 30 };
+    private static readonly (string Label, string PackId, BackgroundMode Mode)[] BuiltInLiveScenes = {
+        ("Aurora", "procedural.aurora", BackgroundMode.LiveAnimated),
+        ("Ocean", "procedural.ocean", BackgroundMode.LiveAnimated),
+        ("Starfield", "procedural.cosmos", BackgroundMode.LiveAnimated),
+        ("Solar 24h", "procedural.solar", BackgroundMode.DynamicTimeOfDay),
+    };
 
     private const uint SidebarSurfaceArgb = 0xFF252528u;
     private const uint ContentSurfaceArgb = 0xFF1E1E20u;
@@ -74,6 +81,10 @@ public sealed class SettingsClient : IWindowClient {
         PersonalizationTargetDesktop,
         PersonalizationTargetLock,
         PersonalizationDefaultImage,
+        PersonalizationSelectLivePack,
+        PersonalizationBehaviorSettle,
+        PersonalizationBehaviorAlways,
+        PersonalizationFps,
         PersonalizationSwatch,
         SelectTimeZone,
         TimePrevPage,
@@ -414,6 +425,52 @@ public sealed class SettingsClient : IWindowClient {
         if (!forLockScreen) {
             _host?.RequestDesktopBackgroundRefresh();
         }
+        return true;
+    }
+
+    public bool ApplyLiveBackground(bool forLockScreen, string packId, BackgroundMode mode) {
+        string error;
+        bool ok = forLockScreen
+            ? _assets.SetLockLiveBackground(packId, mode, out error)
+            : _assets.SetDesktopLiveBackground(packId, mode, out error);
+
+        if (!ok) {
+            SetStatus(error, StatusErrorArgb);
+            return false;
+        }
+
+        string label = forLockScreen ? "Lock Screen" : "Desktop";
+        string modeLabel = mode == BackgroundMode.DynamicTimeOfDay ? "Dynamic" : "Live";
+        SetStatus($"Set {label} to {modeLabel} scene '{packId}'.", StatusSuccessArgb);
+        if (!forLockScreen) {
+            _host?.RequestDesktopBackgroundRefresh();
+        } else {
+            _host?.Invalidate();
+        }
+        return true;
+    }
+
+    public bool ApplyLiveDesktopBehavior(LiveDesktopBehavior behavior) {
+        if (!_assets.SetLiveDesktopBehavior(behavior, out string error)) {
+            SetStatus(error, StatusErrorArgb);
+            return false;
+        }
+
+        string text = behavior == LiveDesktopBehavior.AlwaysAnimate ? "Always Animate" : "Settle on Unlock";
+        SetStatus($"Desktop live motion set to {text}.", StatusSuccessArgb);
+        _host?.RequestDesktopBackgroundRefresh();
+        return true;
+    }
+
+    public bool ApplyLiveTargetFps(int fps) {
+        int clamped = Math.Clamp(fps, 5, 30);
+        if (!_assets.SetLiveTargetFps(clamped, out string error)) {
+            SetStatus(error, StatusErrorArgb);
+            return false;
+        }
+
+        SetStatus($"Live background frame cap set to {clamped} FPS.", StatusSuccessArgb);
+        _host?.RequestDesktopBackgroundRefresh();
         return true;
     }
 
@@ -869,21 +926,38 @@ public sealed class SettingsClient : IWindowClient {
             ? _assets.GetLockScreenBackgroundSettings()
             : _assets.GetDesktopBackgroundSettings();
 
-        string summary = activeSettings.Mode == BackgroundMode.Image
-            ? $"Current: Image ({activeSettings.WallpaperPath})"
-            : $"Current: Solid Color (#{(activeSettings.SolidColorArgb & 0xFFFFFFu):X6})";
+        string summary = activeSettings.Mode switch {
+            BackgroundMode.Image => $"Current: Image ({activeSettings.WallpaperPath})",
+            BackgroundMode.LiveAnimated => $"Current: Live Scene ({activeSettings.LivePackId})",
+            BackgroundMode.DynamicTimeOfDay => $"Current: Dynamic Time-of-Day ({activeSettings.LivePackId})",
+            _ => $"Current: Solid Color (#{(activeSettings.SolidColorArgb & 0xFFFFFFu):X6})",
+        };
         compositor.DrawText(ClipText(compositor, summary, bodyFont, textMaxW), contentRect.X + pad, y, bodyFont, TextSecondaryArgb);
 
-        int swatchHeaderY = y + lineH + compositor.Scale(46);
+        int liveHeaderY = 0;
+        int motionHeaderY = 0;
+        int swatchHeaderY = 0;
         for (int index = 0; index < _buttons.Count; index++) {
-            if (_buttons[index].Kind == ActionKind.PersonalizationSwatch && _buttons[index].Index == 0) {
-                swatchHeaderY = _buttons[index].Rect.Y - compositor.MeasureTextHeight(bodyFont) - compositor.Scale(6);
-                break;
+            UiActionButton b = _buttons[index];
+            if (liveHeaderY == 0 && b.Kind == ActionKind.PersonalizationSelectLivePack && b.Index == 0) {
+                liveHeaderY = b.Rect.Y - compositor.MeasureTextHeight(bodyFont) - compositor.Scale(4);
+            } else if (motionHeaderY == 0 && b.Kind == ActionKind.PersonalizationBehaviorSettle) {
+                motionHeaderY = b.Rect.Y - compositor.MeasureTextHeight(bodyFont) - compositor.Scale(4);
+            } else if (swatchHeaderY == 0 && b.Kind == ActionKind.PersonalizationSwatch && b.Index == 0) {
+                swatchHeaderY = b.Rect.Y - compositor.MeasureTextHeight(bodyFont) - compositor.Scale(4);
             }
         }
-        compositor.DrawText("Solid Background Colors:", contentRect.X + pad, swatchHeaderY, bodyFont, TextSecondaryArgb);
+        if (liveHeaderY > 0) {
+            compositor.DrawText("Live & Dynamic Scenes:", contentRect.X + pad, liveHeaderY, bodyFont, TextSecondaryArgb);
+        }
+        if (motionHeaderY > 0) {
+            compositor.DrawText("Desktop Motion & Frame Cap:", contentRect.X + pad, motionHeaderY, bodyFont, TextSecondaryArgb);
+        }
+        if (swatchHeaderY > 0) {
+            compositor.DrawText("Solid Background Colors:", contentRect.X + pad, swatchHeaderY, bodyFont, TextSecondaryArgb);
+        }
 
-        int swatchFont = compositor.ScaleFont(12);
+        int smallFont = compositor.ScaleFont(12);
         for (int index = 0; index < _buttons.Count; index++) {
             UiActionButton btn = _buttons[index];
             bool isHovered = _hoveredButtonIndex == index;
@@ -892,18 +966,30 @@ public sealed class SettingsClient : IWindowClient {
             } else if (btn.Kind == ActionKind.PersonalizationTargetLock) {
                 DrawActionButton(compositor, btn.Rect, "Lock Screen", bodyFont, isHovered, _personalizationTargetLock);
             } else if (btn.Kind == ActionKind.PersonalizationDefaultImage) {
-                DrawActionButton(compositor, btn.Rect, "Use Default Wallpaper", bodyFont, isHovered, true);
+                DrawActionButton(compositor, btn.Rect, "Use Default Wallpaper", smallFont, isHovered, activeSettings.Mode == BackgroundMode.Image);
+            } else if (btn.Kind == ActionKind.PersonalizationSelectLivePack && btn.Index >= 0 && btn.Index < BuiltInLiveScenes.Length) {
+                (string label, string packId, BackgroundMode mode) = BuiltInLiveScenes[btn.Index];
+                bool isSelected = activeSettings.Mode == mode
+                    && string.Equals(activeSettings.LivePackId, packId, StringComparison.OrdinalIgnoreCase);
+                DrawActionButton(compositor, btn.Rect, label, smallFont, isHovered, isSelected);
+            } else if (btn.Kind == ActionKind.PersonalizationBehaviorSettle) {
+                DrawActionButton(compositor, btn.Rect, "Settle on Unlock", smallFont, isHovered, activeSettings.DesktopBehavior == LiveDesktopBehavior.SettleOnUnlock);
+            } else if (btn.Kind == ActionKind.PersonalizationBehaviorAlways) {
+                DrawActionButton(compositor, btn.Rect, "Always Animate", smallFont, isHovered, activeSettings.DesktopBehavior == LiveDesktopBehavior.AlwaysAnimate);
+            } else if (btn.Kind == ActionKind.PersonalizationFps && btn.Index >= 0 && btn.Index < LiveFpsOptions.Length) {
+                int fps = LiveFpsOptions[btn.Index];
+                DrawActionButton(compositor, btn.Rect, $"{fps}", smallFont, isHovered, activeSettings.TargetFps == fps);
             } else if (btn.Kind == ActionKind.PersonalizationSwatch && btn.Index < ColorSwatches.Length) {
                 (string name, string _, uint argb) = ColorSwatches[btn.Index];
                 compositor.FillRect(btn.Rect, argb);
                 compositor.DrawRectOutline(btn.Rect, isHovered ? TextPrimaryArgb : BorderArgb, isHovered ? 2 : 1);
-                int nameH = compositor.MeasureTextHeight(swatchFont);
+                int nameH = compositor.MeasureTextHeight(smallFont);
                 int nameMaxW = Math.Max(12, btn.Rect.Width - compositor.Scale(10));
                 compositor.DrawText(
-                    ClipText(compositor, name, swatchFont, nameMaxW),
+                    ClipText(compositor, name, smallFont, nameMaxW),
                     btn.Rect.X + compositor.Scale(6),
                     btn.Rect.Bottom - nameH - compositor.Scale(4),
-                    swatchFont,
+                    smallFont,
                     TextPrimaryArgb
                 );
             }
@@ -1315,31 +1401,59 @@ public sealed class SettingsClient : IWindowClient {
                 break;
             }
             case SettingsPage.Personalization: {
-                int pPad = Math.Min(s(20), Math.Max(4, content.Width / 10));
+                int pPad = Math.Min(s(16), Math.Max(4, content.Width / 12));
+                int pContentW = Math.Max(40, content.Width - pPad * 2);
                 int pTitleH = measureH(20);
                 int pBodyH = measureH(14);
-                int tabY = content.Y + pPad + pTitleH + s(10) + pBodyH + s(10);
-                int tabH = s(32);
+                int rowH = s(30);
+                int tabY = content.Y + pPad + pTitleH + s(8) + pBodyH + s(8);
                 AddResponsiveRow(
                     content.X + pPad,
                     tabY,
-                    Math.Max(40, content.Width - pPad * 2),
-                    tabH,
+                    pContentW,
+                    rowH,
                     gap,
                     new[] {
-                        (ActionKind.PersonalizationTargetDesktop, s(124)),
-                        (ActionKind.PersonalizationTargetLock, s(124)),
-                        (ActionKind.PersonalizationDefaultImage, s(192)),
+                        (ActionKind.PersonalizationTargetDesktop, s(112)),
+                        (ActionKind.PersonalizationTargetLock, s(112)),
+                        (ActionKind.PersonalizationDefaultImage, s(172)),
                     }
                 );
 
-                int swatchY = tabY + tabH + s(42);
+                int liveY = tabY + rowH + pBodyH + s(12);
+                int liveGap = s(6);
+                int liveW = Math.Max(s(50), (pContentW - liveGap * 3) / 4);
+                for (int i = 0; i < BuiltInLiveScenes.Length; i++) {
+                    _buttons.Add(new UiActionButton(
+                        new UiRect(content.X + pPad + i * (liveW + liveGap), liveY, liveW, rowH),
+                        ActionKind.PersonalizationSelectLivePack,
+                        i
+                    ));
+                }
+
+                int motionY = liveY + rowH + pBodyH + s(12);
+                int mGap = s(6);
+                int fpsBtnW = s(38);
+                int fpsTotalW = fpsBtnW * LiveFpsOptions.Length + mGap * (LiveFpsOptions.Length - 1);
+                int behAvailW = Math.Max(s(120), pContentW - fpsTotalW - s(10));
+                int behW = Math.Max(s(60), (behAvailW - mGap) / 2);
+                _buttons.Add(new UiActionButton(new UiRect(content.X + pPad, motionY, behW, rowH), ActionKind.PersonalizationBehaviorSettle, 0));
+                _buttons.Add(new UiActionButton(new UiRect(content.X + pPad + behW + mGap, motionY, behW, rowH), ActionKind.PersonalizationBehaviorAlways, 0));
+                int fpsStartX = content.X + pPad + pContentW - fpsTotalW;
+                for (int i = 0; i < LiveFpsOptions.Length; i++) {
+                    _buttons.Add(new UiActionButton(
+                        new UiRect(fpsStartX + i * (fpsBtnW + mGap), motionY, fpsBtnW, rowH),
+                        ActionKind.PersonalizationFps,
+                        i
+                    ));
+                }
+
+                int swatchY = motionY + rowH + pBodyH + s(12);
                 int cols = 4;
                 int swatchGap = s(8);
-                int pContentW = Math.Max(40, content.Width - pPad * 2);
                 int swatchW = Math.Max(s(36), (pContentW - swatchGap * (cols - 1)) / cols);
-                int availH = usableBottom - s(8) - swatchY;
-                int swatchH = Math.Clamp((availH - swatchGap) / 2, s(28), s(64));
+                int availH = usableBottom - s(6) - swatchY;
+                int swatchH = Math.Clamp((availH - swatchGap) / 2, s(24), s(56));
                 for (int i = 0; i < ColorSwatches.Length; i++) {
                     int row = i / cols;
                     int col = i % cols;
@@ -1544,6 +1658,23 @@ public sealed class SettingsClient : IWindowClient {
                 break;
             case ActionKind.PersonalizationDefaultImage:
                 ApplyDefaultBackgroundImage(_personalizationTargetLock);
+                break;
+            case ActionKind.PersonalizationSelectLivePack:
+                if (button.Index >= 0 && button.Index < BuiltInLiveScenes.Length) {
+                    (_, string packId, BackgroundMode mode) = BuiltInLiveScenes[button.Index];
+                    ApplyLiveBackground(_personalizationTargetLock, packId, mode);
+                }
+                break;
+            case ActionKind.PersonalizationBehaviorSettle:
+                ApplyLiveDesktopBehavior(LiveDesktopBehavior.SettleOnUnlock);
+                break;
+            case ActionKind.PersonalizationBehaviorAlways:
+                ApplyLiveDesktopBehavior(LiveDesktopBehavior.AlwaysAnimate);
+                break;
+            case ActionKind.PersonalizationFps:
+                if (button.Index >= 0 && button.Index < LiveFpsOptions.Length) {
+                    ApplyLiveTargetFps(LiveFpsOptions[button.Index]);
+                }
                 break;
             case ActionKind.PersonalizationSwatch:
                 if (button.Index >= 0 && button.Index < ColorSwatches.Length) {

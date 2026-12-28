@@ -1,6 +1,6 @@
 # Live Boot Mode & OS Installation Tool
 
-* **Status:** Implemented (Phase A OS Volume & Raw Disk Installer Live-Media Desktop Shortcut + PreOS CLI Complete; Phase B Standalone Disk Bootloader Planned)
+* **Status:** Implemented (Phase A OS Volume & Raw Disk Installer + Phase B1 Standalone 4-Partition GPT/Limine Bootloader Complete; External OS Chainloading Planned)
 * **Layer:** Contracts (`Contracts.OS`, `Contracts.Kernel`, `Contracts.UI`), Disk Storage (`Kernel.Storage.KernelDiskManagementService`), Service (`OS.Installer.OsInstallerService`), Clients (`Apps.Installer` Desktop Shortcut & `PreOsShell os install`)
 
 ## 1. Live Boot vs. Installed Operating Modes
@@ -64,4 +64,5 @@ flowchart LR
   - `IBootEnvironmentService.DiscoverBootEntries()` enumerates installed Yggdrasil volumes (`installed:<letter>`), Live CD media (`live`), `PreOs Recovery Shell` (`preos`), and preview-only external Windows/Linux OS partitions (`foreign-win:*` / `foreign-linux:*`).
   - **Default Priority**: Automatically defaults to the **Installed Yggdrasil OS** over the **Live CD** unless overridden via `HKLM\Boot\DefaultEntryId` (`os boot default <id|auto>` or GUI **Set Default**).
   - Accessible both at startup (`BootMenuController`), via PreOS `os boot [cli | gui | list | default <idx|id|auto> | <idx|id>]`, and via the full-screen graphical `BootMenuView`.
-- **Phase B (Standalone Disk Boot & External OS Chainloading — Planned)**: Reserve an EFI System Partition (FAT32 `/EFI/BOOT/BOOTX64.EFI` + `limine.conf` with `cmdline: yggdrasil.boot=installed` + `yggdrasilKernel.elf`) during **Option B** disk preparation so VMs (QEMU OVMF & VirtualBox EFI) boot directly from `Fat.C.img` / `Fat.C.vhd` with no ISO attached, and chainload detected external operating systems.
+- **Phase B1 (Standalone Disk Boot — Implemented)**: `DiskFormatter.TryCreateWindows10BootableLayout` creates a 4-partition GPT disk (`ESP`, `BIOS Boot`, `Yggdrasil Metadata`, `Data C:\`) and installs Limine BIOS (`Bootloader/limine-bios-hdd.bin` + LBA 0 MBR patching via `LimineBiosBootPatcher`) and UEFI (`/EFI/BOOT/BOOTX64.EFI`, `limine.conf`, `yggdrasilKernel.elf`) so VMs boot directly from the installed disk with no ISO attached.
+- **Phase B2 (External OS Chainloading — Planned)**: Extend the multi-target Boot Manager to chainload detected external Windows/Linux OS partitions rather than listing them as preview-only entries.
