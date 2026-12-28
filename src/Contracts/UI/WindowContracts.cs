@@ -66,6 +66,13 @@ public interface IAppRegistry {
     bool TryGet(string appId, out IAppDescriptor? descriptor);
 }
 
+public enum WindowSnapSide {
+    Left,
+    Right,
+    Maximize,
+    Restore,
+}
+
 public interface IWindowManager {
     bool HasOpenWindows { get; }
     int? FocusedWindowId { get; }
@@ -76,6 +83,9 @@ public interface IWindowManager {
     bool FocusWindow(int windowId);
     bool ToggleMinimize(int windowId);
     bool ToggleMaximize(int windowId);
+    bool SnapWindow(int windowId, WindowSnapSide side) => false;
+    bool CycleFocus(bool reverse = false) => false;
+    void ToggleShowDesktop() { }
     void ClearFocus();
     void CloseAll();
     bool ConsumeDisplayRefreshRequest();

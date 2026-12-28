@@ -47,6 +47,8 @@ public sealed class DesktopView : IUiScreen {
     private readonly ITimeService? _timeService;
     private readonly IBootEnvironmentService? _bootEnvironment;
     private readonly LiveBackgroundController? _liveBackground;
+    private readonly IContextMenuService? _contextMenu;
+    private readonly IClipboardService? _clipboardService;
 
     private ICompositor? _compositor;
     private int[] _startLogoPixels = FallbackAssets.StartLogoPixels;
@@ -86,7 +88,9 @@ public sealed class DesktopView : IUiScreen {
         IWindowManager? windowManager = null,
         ITimeService? timeService = null,
         IBootEnvironmentService? bootEnvironment = null,
-        LiveBackgroundController? liveBackground = null
+        LiveBackgroundController? liveBackground = null,
+        IContextMenuService? contextMenu = null,
+        IClipboardService? clipboardService = null
     ) {
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _assetService = assetService ?? throw new ArgumentNullException(nameof(assetService));
@@ -96,6 +100,8 @@ public sealed class DesktopView : IUiScreen {
         _timeService = timeService;
         _bootEnvironment = bootEnvironment;
         _liveBackground = liveBackground;
+        _contextMenu = contextMenu;
+        _clipboardService = clipboardService;
     }
 
     /* :: :: Constructor :: END :: */
@@ -223,7 +229,7 @@ public sealed class DesktopView : IUiScreen {
         bool noWindowFocused = _windowManager is null || _windowManager.FocusedWindowId is null;
         for (int index = 0; index < input.Keys.Count; index++) {
             UiKeyPress key = input.Keys[index];
-            if (key.IsWinKey || key.Key == ConsoleKey.LeftWindows || key.Key == ConsoleKey.RightWindows) {
+            if (key.Key == ConsoleKey.LeftWindows || key.Key == ConsoleKey.RightWindows) {
                 ToggleStartMenu(layout);
                 LastInputConsumedByChrome = true;
             } else if (key.Key == ConsoleKey.Escape && _isStartMenuOpen) {
@@ -243,6 +249,44 @@ public sealed class DesktopView : IUiScreen {
 
         if (_isStartMenuOpen) {
             LastInputConsumedByChrome = true;
+        }
+
+        if (input.RightJustPressed && _contextMenu is not null && !_isStartMenuOpen) {
+            if (layout.TaskbarRect.Contains(input.MouseX, input.MouseY) && newTaskbarHover >= 0 && _windowManager is not null) {
+                IReadOnlyList<WindowSnapshot> wins = _windowManager.GetWindows();
+                if (newTaskbarHover < wins.Count) {
+                    WindowSnapshot targetWin = wins[newTaskbarHover];
+                    int winId = targetWin.WindowId;
+                    _contextMenu.Show(input.MouseX, input.MouseY, new ContextMenuItem[] {
+                        new("focus", "Restore / Focus", "", true, false, () => _windowManager.FocusWindow(winId)),
+                        new("min", "Minimize", "Win+Down", targetWin.State != WindowState.Minimized, false, () => _windowManager.ToggleMinimize(winId)),
+                        new("max", "Maximize", "Win+Up", targetWin.State != WindowState.Maximized, false, () => _windowManager.SnapWindow(winId, WindowSnapSide.Maximize)),
+                        new("sep", string.Empty, string.Empty, false, true),
+                        new("close", "Close", "Alt+F4", true, false, () => _windowManager.CloseWindow(winId)),
+                    });
+                    LastInputConsumedByChrome = true;
+                    return UiTransitionRequest.None;
+                }
+            }
+
+            if (pointerOverDesktopArea) {
+                List<ContextMenuItem> desktopItems = new() {
+                    new("refresh", "Refresh", "F5", true, false, () => {
+                        if (_compositor is not null) {
+                            ReloadBackground(_compositor);
+                        }
+                    }),
+                    new("sep1", string.Empty, string.Empty, false, true),
+                    new("explorer", "Open File Explorer", "Win+E", _appRegistry is not null && _windowManager is not null, false, () => OpenAppById("yggdrasil.fileexplorer")),
+                    new("pwsh", "Open PowerShell", "", _appRegistry is not null && _windowManager is not null, false, () => OpenAppById("yggdrasil.terminal")),
+                    new("clip", "Clipboard History", "Win+V", _clipboardService is not null, false, () => ShowDesktopClipboardMenu(input.MouseX, input.MouseY)),
+                    new("sep2", string.Empty, string.Empty, false, true),
+                    new("settings", "Display & Personalization", "Win+I", _appRegistry is not null && _windowManager is not null, false, () => OpenAppById("yggdrasil.settings")),
+                };
+                _contextMenu.Show(input.MouseX, input.MouseY, desktopItems);
+                LastInputConsumedByChrome = true;
+                return UiTransitionRequest.None;
+            }
         }
 
         if (input.LeftJustPressed) {
@@ -560,6 +604,44 @@ public sealed class DesktopView : IUiScreen {
                 int w = Math.Max(2, headW - row * 2);
                 compositor.FillRect(new UiRect(cx - w / 2, headY + row, w, 1), accentArrow);
             }
+            return;
+        }
+
+        if (string.Equals(appId, "yggdrasil.keydebugger", StringComparison.OrdinalIgnoreCase)) {
+            int kbH = Math.Max(10, iconRect.Height * 7 / 10);
+            UiRect kb = new(iconRect.X, iconRect.Y + (iconRect.Height - kbH) / 2, iconRect.Width, kbH);
+            compositor.FillRect(kb, 0xFF1B1F27u);
+            compositor.DrawRectOutline(kb, dim, 1);
+            int keyPad = Math.Max(2, kb.Width / 8);
+            int cols = 4;
+            int rows = 2;
+            int keyGap = 1;
+            int keyW = Math.Max(2, (kb.Width - keyPad * 2 - keyGap * (cols - 1)) / cols);
+            int keyH = Math.Max(2, (kb.Height - keyPad * 2 - keyGap * (rows - 1)) / rows);
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < cols; c++) {
+                    bool hi = r == 0 && c == 1;
+                    compositor.FillRect(
+                        new UiRect(kb.X + keyPad + c * (keyW + keyGap), kb.Y + keyPad + r * (keyH + keyGap), keyW, keyH),
+                        hi ? 0xFF4CC2FFu : dim
+                    );
+                }
+            }
+            return;
+        }
+
+        if (string.Equals(appId, "yggdrasil.diskmgmt", StringComparison.OrdinalIgnoreCase)) {
+            int h = Math.Max(10, iconRect.Height * 4 / 5);
+            UiRect drive = new(iconRect.X, iconRect.Y + (iconRect.Height - h) / 2, iconRect.Width, h);
+            compositor.FillRect(drive, 0xFF20242Bu);
+            compositor.DrawRectOutline(drive, dim, 1);
+            int barH = Math.Max(3, h / 3);
+            int innerW = Math.Max(4, drive.Width - 4);
+            int leftW = Math.Max(2, innerW * 3 / 5);
+            compositor.FillRect(new UiRect(drive.X + 2, drive.Y + 2, leftW, barH), 0xFF000080u);
+            compositor.FillRect(new UiRect(drive.X + 2 + leftW, drive.Y + 2, Math.Max(1, innerW - leftW), barH), 0xFF008000u);
+            int ledY = drive.Bottom - Math.Max(3, h / 4);
+            compositor.FillRect(new UiRect(drive.X + 3, ledY, Math.Max(3, drive.Width / 2), 2), 0xFF6CCB5Fu);
             return;
         }
 
@@ -1014,16 +1096,17 @@ public sealed class DesktopView : IUiScreen {
 
     private UiRect GetStartMenuAppTileRect(DesktopLayout layout, ICompositor? compositor, int index) {
         int pad = UiScaling.Scale(18, layout.ScalePercent);
+        int gapY = UiScaling.Scale(12, layout.ScalePercent);
         int headerH = compositor is not null ? compositor.MeasureTextHeight(layout.HeaderFontSize) : UiScaling.ScaleFont(16, layout.ScalePercent);
         int tileWidth = Math.Max(48, (layout.AppsPlaceholderRect.Width - pad * 3) / 2);
-        int tileHeight = UiScaling.Scale(82, layout.ScalePercent);
-        int tileTop = layout.AppsPlaceholderRect.Y + pad + headerH + UiScaling.Scale(14, layout.ScalePercent);
+        int tileHeight = UiScaling.Scale(72, layout.ScalePercent);
+        int tileTop = layout.AppsPlaceholderRect.Y + pad + headerH + UiScaling.Scale(12, layout.ScalePercent);
 
         int row = index / 2;
         int col = index % 2;
         return new UiRect(
             layout.AppsPlaceholderRect.X + pad + col * (tileWidth + pad),
-            tileTop + row * (tileHeight + pad),
+            tileTop + row * (tileHeight + gapY),
             tileWidth,
             tileHeight
         );
@@ -1246,6 +1329,16 @@ public sealed class DesktopView : IUiScreen {
         _compositor?.Invalidate(layout.StartButtonRect);
     }
 
+    public void CloseStartMenuIfOpen() {
+        if (!_isStartMenuOpen) {
+            return;
+        }
+        int screenWidth = _compositor?.Width ?? 1920;
+        int screenHeight = _compositor?.Height ?? 1080;
+        DesktopLayout layout = DesktopLayout.Create(screenWidth, screenHeight, _compositor?.ScalePercent);
+        CloseStartMenu(layout);
+    }
+
     private void CloseStartMenu(DesktopLayout layout) {
         _isStartMenuOpen = false;
         _hoveredTarget = DesktopHitTarget.None;
@@ -1312,6 +1405,32 @@ public sealed class DesktopView : IUiScreen {
         }
 
         compositor.SetSolidBackground(fallbackColor);
+    }
+
+    private void OpenAppById(string appId) {
+        if (_appRegistry is not null && _windowManager is not null && _appRegistry.TryGet(appId, out IAppDescriptor? desc) && desc is not null) {
+            _windowManager.OpenApp(desc);
+        }
+    }
+
+    private void ShowDesktopClipboardMenu(int x, int y) {
+        if (_contextMenu is null || _clipboardService is null) {
+            return;
+        }
+        IReadOnlyList<ClipboardEntrySummary> history = _clipboardService.GetHistory(10);
+        List<ContextMenuItem> items = new();
+        if (history.Count == 0) {
+            items.Add(new ContextMenuItem("empty", "Clipboard history is empty", "", Enabled: false));
+        } else {
+            for (int i = 0; i < history.Count; i++) {
+                ClipboardEntrySummary entry = history[i];
+                int id = entry.EntryId;
+                items.Add(new ContextMenuItem($"clip-{id}", entry.PreviewText, "ENC", true, false, () => _clipboardService.RestoreHistoryEntry(id)));
+            }
+            items.Add(new ContextMenuItem("sep", string.Empty, string.Empty, false, true));
+            items.Add(new ContextMenuItem("clear", "Clear Clipboard History", "", true, false, () => _clipboardService.Clear()));
+        }
+        _contextMenu.Show(x, y, items);
     }
 
     private void LoadStartLogo() {

@@ -41,6 +41,10 @@ public sealed class UiSessionHost : IUiSessionHost {
     private readonly IRegistryService? _registryService;
     private readonly IDisplayModeController? _displayModeController;
     private readonly IBootEnvironmentService? _bootEnvironment;
+    private readonly IUserVaultService? _vaultService;
+    private readonly IClipboardService? _clipboardService;
+    private readonly IContextMenuService _contextMenu;
+    private readonly IKeyDebugLogService? _keyDebugLog;
     private readonly LiveBackgroundController _liveBackground;
     private Action<BootEntry>? _onApplyBootTarget;
 
@@ -69,7 +73,11 @@ public sealed class UiSessionHost : IUiSessionHost {
         IRegistryService? registryService = null,
         IDisplayModeController? displayModeController = null,
         IBootEnvironmentService? bootEnvironment = null,
-        Action<BootEntry>? onApplyBootTarget = null
+        Action<BootEntry>? onApplyBootTarget = null,
+        IUserVaultService? vaultService = null,
+        IClipboardService? clipboardService = null,
+        IContextMenuService? contextMenu = null,
+        IKeyDebugLogService? keyDebugLog = null
     ) {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _inputService = inputService ?? throw new ArgumentNullException(nameof(inputService));
@@ -85,6 +93,10 @@ public sealed class UiSessionHost : IUiSessionHost {
         _displayModeController = displayModeController;
         _bootEnvironment = bootEnvironment;
         _onApplyBootTarget = onApplyBootTarget;
+        _vaultService = vaultService;
+        _clipboardService = clipboardService;
+        _contextMenu = contextMenu ?? new ContextMenuOverlay();
+        _keyDebugLog = keyDebugLog;
         _liveBackground = new LiveBackgroundController(log);
     }
 
@@ -155,64 +167,48 @@ public sealed class UiSessionHost : IUiSessionHost {
 
         UiInputSnapshot input = _inputService.Poll();
         DateTime localNow = _timeService.GetLocalNow();
-        UiTransitionRequest request = _activeScreen.Update(input, localNow);
+        _clipboardService?.PurgeExpired(DateTime.UtcNow);
 
-        switch (request.Intent) {
-            case UiTransitionIntent.ShowBootMenu:
-                _log?.Info("UiSessionHost", $"Opening Boot Manager: {request.Reason ?? "requested"}.");
-                _windowManager?.CloseAll();
-                if (_sessionManager.State == SessionState.Active) {
-                    _sessionManager.Lock();
-                }
-                if (_bootEnvironment is not null) {
-                    SwitchToScreen(ScreenKind.BootMenu);
-                    break;
-                }
-                StopSession();
-                return UiHostAction.ReturnToPreOs;
+        bool menuConsumedInput = false;
+        bool wasMenuOpen = _contextMenu.IsOpen;
+        if (wasMenuOpen) {
+            UiRect prevMenuBounds = _contextMenu.Bounds;
+            menuConsumedInput = _contextMenu.Update(input, _compositor.Width, _compositor.Height, _compositor.ScalePercent);
+            if (prevMenuBounds.Width > 0 && prevMenuBounds.Height > 0) {
+                _compositor.Invalidate(prevMenuBounds);
+            }
+            if (_contextMenu.IsOpen && _contextMenu.Bounds.Width > 0 && _contextMenu.Bounds.Height > 0) {
+                _compositor.Invalidate(_contextMenu.Bounds);
+            }
+        }
 
-            case UiTransitionIntent.ReturnToPreOs:
-                _log?.Info("UiSessionHost", $"Returning to PreOs: {request.Reason ?? "requested"}.");
-                _windowManager?.CloseAll();
-                StopSession();
-                return UiHostAction.ReturnToPreOs;
+        UiInputSnapshot screenInput = menuConsumedInput
+            ? new UiInputSnapshot(input.MouseX, input.MouseY, false, false, false, false, 0, input.CapsLockActive, Array.Empty<UiKeyPress>())
+            : input;
 
-            case UiTransitionIntent.Reboot:
-                _log?.Info("UiSessionHost", $"Initiating reboot: {request.Reason ?? "requested"}.");
-                _windowManager?.CloseAll();
-                StopSession();
-                return UiHostAction.Reboot;
+        if (!menuConsumedInput && _currentKind == ScreenKind.Desktop && screenInput.Keys.Count > 0) {
+            UiTransitionRequest shortcutReq = ProcessGlobalDesktopShortcuts(screenInput, out UiInputSnapshot filteredInput);
+            if (shortcutReq.Intent != UiTransitionIntent.None) {
+                return HandleTransitionRequest(shortcutReq);
+            }
+            screenInput = filteredInput;
+        }
 
-            case UiTransitionIntent.Shutdown:
-                _log?.Info("UiSessionHost", $"Initiating shutdown: {request.Reason ?? "requested"}.");
-                _windowManager?.CloseAll();
-                StopSession();
-                return UiHostAction.Shutdown;
-
-            case UiTransitionIntent.ShowLock:
-                _sessionManager.Lock();
-                SwitchToScreen(ScreenKind.LockScreen);
-                break;
-
-            case UiTransitionIntent.ShowLogin:
-                if (_currentKind == ScreenKind.Desktop) {
-                    _windowManager?.CloseAll();
-                    _sessionManager.SignOut();
-                }
-                SwitchToScreen(ScreenKind.LoginScreen);
-                break;
-
-            case UiTransitionIntent.ShowDesktop:
-                SwitchToScreen(ScreenKind.Desktop);
-                break;
+        UiTransitionRequest request = _activeScreen.Update(screenInput, localNow);
+        UiHostAction? exitAction = ApplyScreenTransition(request);
+        if (exitAction.HasValue) {
+            return exitAction.Value;
         }
 
         if (_activeScreen is null) {
             return UiHostAction.ReturnToPreOs;
         }
 
-        if (_currentKind == ScreenKind.Desktop && _desktopView is not null && _windowManager is not null) {
-            UpdateDesktopWindowLayer(input, localNow);
+        if (_currentKind == ScreenKind.Desktop && _desktopView is not null && _windowManager is not null && !menuConsumedInput) {
+            UpdateDesktopWindowLayer(screenInput, localNow);
+            if (_contextMenu.IsOpen && _contextMenu.Bounds.Width > 0 && _contextMenu.Bounds.Height > 0) {
+                _compositor.Invalidate(_contextMenu.Bounds);
+            }
         }
 
         bool cursorMoved = input.MouseX != _lastMouseX || input.MouseY != _lastMouseY;
@@ -223,6 +219,10 @@ public sealed class UiSessionHost : IUiSessionHost {
                 _desktopView.RenderChromeOverlay(_compositor);
             } else {
                 _activeScreen.Render(_compositor);
+            }
+
+            if (_contextMenu.IsOpen) {
+                _contextMenu.Render(_compositor);
             }
         }
 
@@ -235,6 +235,242 @@ public sealed class UiSessionHost : IUiSessionHost {
         _compositor.PaceIdleFrame();
 
         return UiHostAction.Continue;
+    }
+
+    private UiHostAction HandleTransitionRequest(UiTransitionRequest request) {
+        UiHostAction? exit = ApplyScreenTransition(request);
+        return exit ?? UiHostAction.Continue;
+    }
+
+    private UiHostAction? ApplyScreenTransition(UiTransitionRequest request) {
+        switch (request.Intent) {
+            case UiTransitionIntent.ShowBootMenu:
+                _log?.Info("UiSessionHost", $"Opening Boot Manager: {request.Reason ?? "requested"}.");
+                _contextMenu.Close();
+                _windowManager?.CloseAll();
+                _clipboardService?.OnSignOut();
+                _vaultService?.ClearSession();
+                if (_sessionManager.State == SessionState.Active) {
+                    _sessionManager.Lock();
+                }
+                if (_bootEnvironment is not null) {
+                    SwitchToScreen(ScreenKind.BootMenu);
+                    return null;
+                }
+                StopSession();
+                return UiHostAction.ReturnToPreOs;
+
+            case UiTransitionIntent.ReturnToPreOs:
+                _log?.Info("UiSessionHost", $"Returning to PreOs: {request.Reason ?? "requested"}.");
+                _contextMenu.Close();
+                _windowManager?.CloseAll();
+                _clipboardService?.OnSignOut();
+                _vaultService?.ClearSession();
+                StopSession();
+                return UiHostAction.ReturnToPreOs;
+
+            case UiTransitionIntent.Reboot:
+                _log?.Info("UiSessionHost", $"Initiating reboot: {request.Reason ?? "requested"}.");
+                _contextMenu.Close();
+                _windowManager?.CloseAll();
+                _clipboardService?.OnSignOut();
+                _vaultService?.ClearSession();
+                StopSession();
+                return UiHostAction.Reboot;
+
+            case UiTransitionIntent.Shutdown:
+                _log?.Info("UiSessionHost", $"Initiating shutdown: {request.Reason ?? "requested"}.");
+                _contextMenu.Close();
+                _windowManager?.CloseAll();
+                _clipboardService?.OnSignOut();
+                _vaultService?.ClearSession();
+                StopSession();
+                return UiHostAction.Shutdown;
+
+            case UiTransitionIntent.ShowLock:
+                _contextMenu.Close();
+                _clipboardService?.SetLocked(true);
+                _vaultService?.LockSession();
+                _sessionManager.Lock();
+                SwitchToScreen(ScreenKind.LockScreen);
+                return null;
+
+            case UiTransitionIntent.ShowLogin:
+                _contextMenu.Close();
+                if (_currentKind == ScreenKind.Desktop) {
+                    _windowManager?.CloseAll();
+                    _clipboardService?.OnSignOut();
+                    _vaultService?.ClearSession();
+                    _sessionManager.SignOut();
+                }
+                SwitchToScreen(ScreenKind.LoginScreen);
+                return null;
+
+            case UiTransitionIntent.ShowDesktop:
+                _contextMenu.Close();
+                SwitchToScreen(ScreenKind.Desktop);
+                return null;
+
+            default:
+                return null;
+        }
+    }
+
+    private UiTransitionRequest ProcessGlobalDesktopShortcuts(UiInputSnapshot input, out UiInputSnapshot filtered) {
+        List<UiKeyPress>? remaining = null;
+        for (int i = 0; i < input.Keys.Count; i++) {
+            UiKeyPress key = input.Keys[i];
+            bool consumed = false;
+
+            if (key.IsWinKey && key.Key != ConsoleKey.LeftWindows && key.Key != ConsoleKey.RightWindows) {
+                switch (key.Key) {
+                    case ConsoleKey.L:
+                        _desktopView?.CloseStartMenuIfOpen();
+                        _keyDebugLog?.RecordCombination("Win+L", "Lock Screen", true);
+                        filtered = input;
+                        return new UiTransitionRequest(UiTransitionIntent.ShowLock, "Shortcut Win+L");
+                    case ConsoleKey.D:
+                        _desktopView?.CloseStartMenuIfOpen();
+                        _windowManager?.ToggleShowDesktop();
+                        _keyDebugLog?.RecordCombination("Win+D", "Show Desktop", true);
+                        consumed = true;
+                        break;
+                    case ConsoleKey.E:
+                        _desktopView?.CloseStartMenuIfOpen();
+                        TryOpenApp("yggdrasil.fileexplorer");
+                        _keyDebugLog?.RecordCombination("Win+E", "Open File Explorer", true);
+                        consumed = true;
+                        break;
+                    case ConsoleKey.I:
+                        _desktopView?.CloseStartMenuIfOpen();
+                        TryOpenApp("yggdrasil.settings");
+                        _keyDebugLog?.RecordCombination("Win+I", "Open Settings", true);
+                        consumed = true;
+                        break;
+                    case ConsoleKey.V:
+                        _desktopView?.CloseStartMenuIfOpen();
+                        ShowClipboardHistoryMenu(input.MouseX, input.MouseY);
+                        _keyDebugLog?.RecordCombination("Win+V", "Clipboard History", true);
+                        consumed = true;
+                        break;
+                    case ConsoleKey.Tab:
+                        _desktopView?.CloseStartMenuIfOpen();
+                        _windowManager?.CycleFocus(reverse: key.Shift);
+                        _keyDebugLog?.RecordCombination(key.Shift ? "Win+Shift+Tab" : "Win+Tab", "Switch Window", true);
+                        consumed = true;
+                        break;
+                    case ConsoleKey.LeftArrow:
+                        if (_windowManager?.FocusedWindowId is int leftId) {
+                            _desktopView?.CloseStartMenuIfOpen();
+                            _windowManager.SnapWindow(leftId, WindowSnapSide.Left);
+                            _keyDebugLog?.RecordCombination("Win+Left", "Snap Window Left", true);
+                            consumed = true;
+                        }
+                        break;
+                    case ConsoleKey.RightArrow:
+                        if (_windowManager?.FocusedWindowId is int rightId) {
+                            _desktopView?.CloseStartMenuIfOpen();
+                            _windowManager.SnapWindow(rightId, WindowSnapSide.Right);
+                            _keyDebugLog?.RecordCombination("Win+Right", "Snap Window Right", true);
+                            consumed = true;
+                        }
+                        break;
+                    case ConsoleKey.UpArrow:
+                        if (_windowManager?.FocusedWindowId is int upId) {
+                            _desktopView?.CloseStartMenuIfOpen();
+                            _windowManager.SnapWindow(upId, WindowSnapSide.Maximize);
+                            _keyDebugLog?.RecordCombination("Win+Up", "Maximize Window", true);
+                            consumed = true;
+                        }
+                        break;
+                    case ConsoleKey.DownArrow:
+                        if (_windowManager?.FocusedWindowId is int downId) {
+                            _desktopView?.CloseStartMenuIfOpen();
+                            _windowManager.ToggleMinimize(downId);
+                            _keyDebugLog?.RecordCombination("Win+Down", "Minimize Window", true);
+                            consumed = true;
+                        }
+                        break;
+                }
+            } else if (key.Control && key.Alt && key.Key == ConsoleKey.L) {
+                _desktopView?.CloseStartMenuIfOpen();
+                _keyDebugLog?.RecordCombination("Ctrl+Alt+L", "Lock Screen", true);
+                filtered = input;
+                return new UiTransitionRequest(UiTransitionIntent.ShowLock, "Shortcut Ctrl+Alt+L");
+            } else if (key.Control && key.Shift && key.Key == ConsoleKey.Escape) {
+                _desktopView?.CloseStartMenuIfOpen();
+                TryOpenApp("yggdrasil.sysmon");
+                _keyDebugLog?.RecordCombination("Ctrl+Shift+Esc", "Open System Monitor", true);
+                consumed = true;
+            } else if (key.Alt && key.Key == ConsoleKey.F4) {
+                _desktopView?.CloseStartMenuIfOpen();
+                if (_windowManager?.FocusedWindowId is int closeId) {
+                    _windowManager.CloseWindow(closeId);
+                }
+                _keyDebugLog?.RecordCombination("Alt+F4", "Close Window", true);
+                consumed = true;
+            } else if (key.Alt && key.Key == ConsoleKey.Tab) {
+                _desktopView?.CloseStartMenuIfOpen();
+                _windowManager?.CycleFocus(reverse: key.Shift);
+                _keyDebugLog?.RecordCombination(key.Shift ? "Alt+Shift+Tab" : "Alt+Tab", "Switch Window", true);
+                consumed = true;
+            }
+
+            if (consumed) {
+                if (remaining is null) {
+                    remaining = new List<UiKeyPress>(input.Keys.Count);
+                    for (int j = 0; j < i; j++) {
+                        remaining.Add(input.Keys[j]);
+                    }
+                }
+            } else if (remaining is not null) {
+                remaining.Add(key);
+            }
+        }
+
+        filtered = remaining is null
+            ? input
+            : new UiInputSnapshot(
+                input.MouseX,
+                input.MouseY,
+                input.LeftPressed,
+                input.LeftJustPressed,
+                input.RightPressed,
+                input.RightJustPressed,
+                input.ScrollDelta,
+                input.CapsLockActive,
+                remaining
+            );
+        return UiTransitionRequest.None;
+    }
+
+    private void TryOpenApp(string appId) {
+        if (_appRegistry is not null && _windowManager is not null && _appRegistry.TryGet(appId, out IAppDescriptor? desc) && desc is not null) {
+            _windowManager.OpenApp(desc);
+        }
+    }
+
+    private void ShowClipboardHistoryMenu(int anchorX, int anchorY) {
+        if (_clipboardService is null) {
+            return;
+        }
+        IReadOnlyList<ClipboardEntrySummary> history = _clipboardService.GetHistory(10);
+        List<ContextMenuItem> items = new();
+        if (history.Count == 0) {
+            items.Add(new ContextMenuItem("empty", "Clipboard history is empty", "", Enabled: false));
+        } else {
+            for (int i = 0; i < history.Count; i++) {
+                ClipboardEntrySummary entry = history[i];
+                int id = entry.EntryId;
+                items.Add(new ContextMenuItem($"clip-{id}", entry.PreviewText, "ENC", true, false, () => _clipboardService.RestoreHistoryEntry(id)));
+            }
+            items.Add(new ContextMenuItem("sep", string.Empty, string.Empty, false, true));
+            items.Add(new ContextMenuItem("clear", "Clear Clipboard History", "", true, false, () => _clipboardService.Clear()));
+        }
+        _contextMenu.Show(Math.Max(16, anchorX), Math.Max(16, anchorY), items);
+        if (_contextMenu.Bounds.Width > 0 && _contextMenu.Bounds.Height > 0) {
+            _compositor.Invalidate(_contextMenu.Bounds);
+        }
     }
 
     /* :: :: IUiSessionHost :: END :: */
@@ -287,7 +523,9 @@ public sealed class UiSessionHost : IUiSessionHost {
                 _windowManager,
                 _timeService,
                 _bootEnvironment,
-                _liveBackground
+                _liveBackground,
+                _contextMenu,
+                _clipboardService
             );
             _desktopView = desktop;
             nextScreen = desktop;
@@ -297,7 +535,7 @@ public sealed class UiSessionHost : IUiSessionHost {
             nextScreen = targetKind switch {
                 ScreenKind.BootMenu when _bootEnvironment is not null => new BootMenuView(_bootEnvironment, HandleBootTargetApplied, _log),
                 ScreenKind.LockScreen => new LockScreenView(_assetService, _log, _timeService, _liveBackground),
-                ScreenKind.LoginScreen => new LoginScreenView(_accountService, _sessionManager, _assetService, _log, _liveBackground, _timeService),
+                ScreenKind.LoginScreen => new LoginScreenView(_accountService, _sessionManager, _assetService, _log, _liveBackground, _timeService, _vaultService, _clipboardService),
                 _ => throw new ArgumentOutOfRangeException(nameof(targetKind), "Unknown UI screen kind."),
             };
         }

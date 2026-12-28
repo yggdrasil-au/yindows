@@ -126,6 +126,9 @@ public sealed class SettingsClient : IWindowClient {
     private readonly IAccountService _accounts;
     private readonly ISessionManager _sessionManager;
     private readonly IKernelLog? _log;
+    private readonly IUserVaultService? _vault;
+    private readonly IClipboardService? _clipboard;
+    private readonly IContextMenuService? _contextMenu;
     private readonly List<UiActionButton> _buttons = new();
 
     private IWindowHost? _host;
@@ -159,8 +162,8 @@ public sealed class SettingsClient : IWindowClient {
     private int _accountPageIndex;
     private int _accountsVisibleCount = AccountsPerPage;
     private AccountField _focusedAccountField = AccountField.Username;
-    private string _usernameInput = string.Empty;
-    private string _passwordInput = string.Empty;
+    private readonly TextEditState _usernameEdit = new(MaxAccountInputLength);
+    private readonly TextEditState _passwordEdit = new(MaxAccountInputLength, isPassword: true);
     private PrivilegeLevel _newUserPrivilege = PrivilegeLevel.Standard;
     private bool _newUserInteractive = true;
     private string? _elevatedByUsername;
@@ -176,7 +179,10 @@ public sealed class SettingsClient : IWindowClient {
         ITimeService time,
         IAccountService accounts,
         ISessionManager sessionManager,
-        IKernelLog? log = null
+        IKernelLog? log = null,
+        IUserVaultService? vault = null,
+        IClipboardService? clipboard = null,
+        IContextMenuService? contextMenu = null
     ) {
         _displayMode = displayMode ?? throw new ArgumentNullException(nameof(displayMode));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -185,6 +191,9 @@ public sealed class SettingsClient : IWindowClient {
         _accounts = accounts ?? throw new ArgumentNullException(nameof(accounts));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _log = log;
+        _vault = vault;
+        _clipboard = clipboard;
+        _contextMenu = contextMenu;
     }
 
     /* :: :: Constructor :: END :: */
@@ -267,6 +276,37 @@ public sealed class SettingsClient : IWindowClient {
 
         if (input.LeftJustPressed && nextHover >= 0 && nextHover < _buttons.Count) {
             ExecuteButtonAction(_buttons[nextHover]);
+        }
+
+        if (input.RightJustPressed && _contextMenu is not null && nextHover >= 0 && nextHover < _buttons.Count && _activePage == SettingsPage.Accounts) {
+            UiActionButton btn = _buttons[nextHover];
+            if (btn.Kind == ActionKind.FocusUsernameBox || btn.Kind == ActionKind.FocusPasswordBox) {
+                bool isPwd = btn.Kind == ActionKind.FocusPasswordBox;
+                _focusedAccountField = isPwd ? AccountField.Password : AccountField.Username;
+                TextEditState field = isPwd ? _passwordEdit : _usernameEdit;
+                bool canPaste = _clipboard is not null && _clipboard.TryGetText(out _);
+                _contextMenu.Show(input.MouseX, input.MouseY, new ContextMenuItem[] {
+                    new("cut", "Cut", "Ctrl+X", !isPwd && field.HasSelection && _clipboard is not null, false, () => {
+                        _clipboard?.SetText(field.GetSelectedText());
+                        field.DeleteSelection();
+                        _host?.Invalidate();
+                    }),
+                    new("copy", "Copy", "Ctrl+C", !isPwd && field.HasSelection && _clipboard is not null, false, () => {
+                        _clipboard?.SetText(field.GetSelectedText());
+                    }),
+                    new("paste", "Paste", "Ctrl+V", canPaste, false, () => {
+                        if (_clipboard is not null && _clipboard.TryGetText(out string p)) {
+                            field.InsertText(p);
+                            _host?.Invalidate();
+                        }
+                    }),
+                    new("selall", "Select All", "Ctrl+A", field.Text.Length > 0, false, () => {
+                        field.SelectAll();
+                        _host?.Invalidate();
+                    }),
+                });
+                return;
+            }
         }
 
         if (isFocused && _activePage == SettingsPage.Accounts && input.Keys.Count > 0) {
@@ -526,7 +566,7 @@ public sealed class SettingsClient : IWindowClient {
         }
 
         _elevatedByUsername = account.Username;
-        _passwordInput = string.Empty;
+        _passwordEdit.Clear();
         SetStatus($"UAC elevated via '{account.Username}' ({account.PrivilegeLevel}) for this Settings session.", StatusSuccessArgb);
         RebuildButtons();
         _host?.Invalidate();
@@ -561,8 +601,8 @@ public sealed class SettingsClient : IWindowClient {
         }
 
         bool saved = _accounts.Save();
-        _usernameInput = string.Empty;
-        _passwordInput = string.Empty;
+        _usernameEdit.Clear();
+        _passwordEdit.Clear();
         string modeLabel = isInteractive ? "Login" : "UAC-Only";
         SetStatus(
             saved
@@ -595,8 +635,12 @@ public sealed class SettingsClient : IWindowClient {
             return false;
         }
 
+        if (isSelf && _vault is not null) {
+            _vault.TryRewrapOnPasswordChange(list[accountIndex], null, newPassword, out _);
+        }
+
         _accounts.Save();
-        _passwordInput = string.Empty;
+        _passwordEdit.Clear();
         SetStatus(
             string.IsNullOrEmpty(newPassword)
                 ? $"Cleared password for '{targetUsername}'."
@@ -1081,6 +1125,13 @@ public sealed class SettingsClient : IWindowClient {
             signedInText = $"Signed In: {active?.Username ?? "User"} (Standard)  [Self pwd only; Admin creds -> Elevate (UAC)]";
             statusTint = StatusWarningArgb;
         }
+        if (_vault is not null) {
+            UserVaultStatus vs = _vault.Status;
+            string vaultTag = vs.IsUnlocked
+                ? (vs.IsPasswordProtected ? "Vault: Encrypted" : "Vault: Ephemeral RAM")
+                : "Vault: Locked";
+            signedInText = $"{signedInText}  |  {vaultTag}";
+        }
         compositor.DrawText(
             ClipText(compositor, signedInText, bodyFont, textMaxW),
             contentRect.X + pad,
@@ -1123,17 +1174,18 @@ public sealed class SettingsClient : IWindowClient {
                     compositor,
                     btn.Rect,
                     "Username: ",
-                    _usernameInput,
+                    _usernameEdit,
+                    maskText: false,
                     bodyFont,
                     _focusedAccountField == AccountField.Username
                 );
             } else if (btn.Kind == ActionKind.FocusPasswordBox) {
-                string masked = _passwordInput.Length > 0 ? new string('*', _passwordInput.Length) : string.Empty;
                 DrawInputBox(
                     compositor,
                     btn.Rect,
                     "Password: ",
-                    masked,
+                    _passwordEdit,
+                    maskText: true,
                     bodyFont,
                     _focusedAccountField == AccountField.Password
                 );
@@ -1210,17 +1262,67 @@ public sealed class SettingsClient : IWindowClient {
         ICompositor compositor,
         UiRect rect,
         string prefix,
-        string value,
+        TextEditState edit,
+        bool maskText,
         int fontSize,
         bool isFocused
     ) {
         compositor.FillRect(rect, 0xFF141416u);
         compositor.DrawRectOutline(rect, isFocused ? AccentArgb : BorderArgb, isFocused ? 2 : 1);
         int pad = compositor.Scale(8);
-        int textY = rect.Y + Math.Max(0, (rect.Height - compositor.MeasureTextHeight(fontSize)) / 2);
-        string text = isFocused ? $"{prefix}{value}_" : $"{prefix}{value}";
+        int textH = compositor.MeasureTextHeight(fontSize);
+        int textY = rect.Y + Math.Max(0, (rect.Height - textH) / 2);
         int maxW = Math.Max(16, rect.Width - pad * 2);
-        compositor.DrawText(ClipText(compositor, text, fontSize, maxW), rect.X + pad, textY, fontSize, TextPrimaryArgb);
+
+        string displayValue = maskText
+            ? (edit.Text.Length > 0 ? new string('*', edit.Text.Length) : string.Empty)
+            : edit.Text;
+
+        int prefixW = compositor.MeasureTextWidth(prefix, fontSize);
+        int valueStartX = rect.X + pad + prefixW;
+        int valueAvailW = Math.Max(8, maxW - prefixW);
+
+        // Compute horizontal scroll offset so caret remains visible if text overflows.
+        int caretClamped = Math.Clamp(edit.CaretIndex, 0, displayValue.Length);
+        int scrollOffset = 0;
+        if (displayValue.Length > 0) {
+            while (scrollOffset < caretClamped
+                && compositor.MeasureTextWidth(displayValue.Substring(scrollOffset, caretClamped - scrollOffset), fontSize) > valueAvailW) {
+                scrollOffset++;
+            }
+        }
+
+        string visibleValue = scrollOffset < displayValue.Length ? displayValue.Substring(scrollOffset) : string.Empty;
+        visibleValue = ClipText(compositor, visibleValue, fontSize, valueAvailW);
+
+        if (isFocused && edit.HasSelection && displayValue.Length > 0) {
+            int selStart = Math.Clamp(edit.SelectionStart, 0, displayValue.Length);
+            int selEnd = Math.Clamp(edit.SelectionStart + edit.SelectionLength, 0, displayValue.Length);
+            int drawSelStart = Math.Max(selStart, scrollOffset);
+            int drawSelEnd = Math.Min(selEnd, scrollOffset + visibleValue.Length);
+            if (drawSelEnd > drawSelStart) {
+                int startRel = drawSelStart - scrollOffset;
+                int lenRel = drawSelEnd - drawSelStart;
+                int x1 = valueStartX + compositor.MeasureTextWidth(displayValue.Substring(scrollOffset, startRel), fontSize);
+                int selW = Math.Max(2, compositor.MeasureTextWidth(displayValue.Substring(drawSelStart, lenRel), fontSize));
+                int clampedSelW = Math.Min(selW, Math.Max(0, rect.Right - pad - x1));
+                if (clampedSelW > 0) {
+                    compositor.FillRect(new UiRect(x1, textY, clampedSelW, Math.Max(4, textH)), AccentArgb);
+                }
+            }
+        }
+
+        compositor.DrawText(prefix, rect.X + pad, textY, fontSize, TextSecondaryArgb);
+        if (visibleValue.Length > 0) {
+            compositor.DrawText(visibleValue, valueStartX, textY, fontSize, TextPrimaryArgb);
+        }
+
+        if (isFocused) {
+            int caretRel = Math.Clamp(caretClamped - scrollOffset, 0, visibleValue.Length);
+            int caretX = valueStartX + (caretRel > 0 ? compositor.MeasureTextWidth(displayValue.Substring(scrollOffset, caretRel), fontSize) : 0);
+            caretX = Math.Clamp(caretX, rect.X + pad, rect.Right - pad);
+            compositor.FillRect(new UiRect(caretX, textY, 2, Math.Max(4, textH)), TextPrimaryArgb);
+        }
     }
 
     private static string ClipText(ICompositor compositor, string text, int fontSize, int maxWidth) {
@@ -1757,10 +1859,10 @@ public sealed class SettingsClient : IWindowClient {
                 _host?.Invalidate();
                 break;
             case ActionKind.CreateAccount:
-                CreateUserAccount(_usernameInput, _passwordInput, _newUserPrivilege, _newUserInteractive);
+                CreateUserAccount(_usernameEdit.Text, _passwordEdit.Text, _newUserPrivilege, _newUserInteractive);
                 break;
             case ActionKind.SetAccountPassword:
-                UpdateSelectedAccountPassword(_selectedAccountIndex, _passwordInput);
+                UpdateSelectedAccountPassword(_selectedAccountIndex, _passwordEdit.Text);
                 break;
             case ActionKind.DeleteAccount:
                 DeleteSelectedAccount(_selectedAccountIndex);
@@ -1769,7 +1871,7 @@ public sealed class SettingsClient : IWindowClient {
                 if (_elevatedByUsername is not null) {
                     DropElevation();
                 } else {
-                    TryElevateWithCredentials(_usernameInput, _passwordInput);
+                    TryElevateWithCredentials(_usernameEdit.Text, _passwordEdit.Text);
                 }
                 break;
         }
@@ -1787,25 +1889,13 @@ public sealed class SettingsClient : IWindowClient {
                 continue;
             }
 
-            if (key.Key == ConsoleKey.Backspace) {
-                if (_focusedAccountField == AccountField.Username && _usernameInput.Length > 0) {
-                    _usernameInput = _usernameInput.Substring(0, _usernameInput.Length - 1);
-                    changed = true;
-                } else if (_focusedAccountField == AccountField.Password && _passwordInput.Length > 0) {
-                    _passwordInput = _passwordInput.Substring(0, _passwordInput.Length - 1);
-                    changed = true;
-                }
-                continue;
-            }
-
-            if (key.KeyChar >= ' ' && key.KeyChar <= '~') {
-                if (_focusedAccountField == AccountField.Username && _usernameInput.Length < MaxAccountInputLength) {
-                    _usernameInput += key.KeyChar;
-                    changed = true;
-                } else if (_focusedAccountField == AccountField.Password && _passwordInput.Length < MaxAccountInputLength) {
-                    _passwordInput += key.KeyChar;
-                    changed = true;
-                }
+            TextEditState activeField = _focusedAccountField == AccountField.Username ? _usernameEdit : _passwordEdit;
+            if (activeField.HandleKey(
+                    key,
+                    pasteProvider: () => _clipboard is not null && _clipboard.TryGetText(out string p) ? p : null,
+                    copySink: text => _clipboard?.SetText(text),
+                    out bool _)) {
+                changed = true;
             }
         }
         return changed;

@@ -21,7 +21,8 @@ Run the staging script from the repository root on Windows:
 | `Web\Wallpaper\Windows\img0.jpg` | Center-cropped/scaled `1920x1080` 32-bit PNG | `Windows\Web\Wallpaper\Windows\img0.png` |
 | `Web\Screen\img100.jpg` | Center-cropped/scaled `1920x1080` 32-bit PNG | `Windows\Web\Screen\img100.png` |
 | `Cursors\aero_arrow.cur` | Rendered `32x32` RGBA PNG | `Windows\Cursors\aero_arrow.png` |
-| `System32\@WLOGO_96x96.png` | Scaled `32x32` RGBA PNG | `Windows\System32\start_logo.png` |
+| `System32\@WLOGO_96x96.png` | Scaled `64x64` RGBA PNG | `Windows\System32\start_logo.png` |
+| `System32\diskmgmt.msc` | Copied directly (MMC 2.0 XML + 11 BinaryStorage blobs) | `Windows\System32\diskmgmt.msc` |
 
 `Fat32ImageBuilder` writes a `64 MiB` (`131,072` 512-byte sectors) single-partition MBR (`0x0C` FAT32 LBA starting at LBA `2048`) image to `Build\assets.seed.img` along with `\.yggdrasil-seed-manifest.txt` listing every staged relative path. Because the image is under `1 GiB`, `YVolumeManager` treats it as removable and never attempts to create a `YVMETA01` metadata partition on it. `AssetSeeder` also mirrors those files to `Build\LiveAssets\`, which `yggdrasilKernel.csproj` embeds into the Live ISO ELF as `Yggdrasil.LiveAssets.*` resources (`EmbeddedLiveAssetProvider`).
 

@@ -103,13 +103,60 @@ public sealed record BootableDriveInfo(
     ulong TotalBytes
 );
 
+public sealed record PartitionDetailInfo(
+    int PartitionIndex,
+    string Name,
+    string Role,
+    string FileSystem,
+    string? DriveLetter,
+    string VolumeLabel,
+    string Status,
+    ulong StartSector,
+    ulong SectorCount,
+    ulong TotalBytes,
+    ulong FreeBytes,
+    bool IsReadOnly,
+    bool IsBootable,
+    bool IsSystem,
+    bool IsUnallocated,
+    int RegionTypeId
+);
+
+public sealed record DiskDetailInfo(
+    int DiskIndex,
+    string DeviceName,
+    string MediaType,
+    string PartitionTable,
+    string Status,
+    uint BlockSize,
+    ulong BlockCount,
+    ulong TotalBytes,
+    ulong AllocatedBytes,
+    ulong UnallocatedBytes,
+    bool IsRemovable,
+    bool IsReadOnly,
+    bool IsOnline,
+    bool HasYindowsInstall,
+    PartitionDetailInfo[] Partitions
+);
+
 public interface IDiskManagementService {
     PhysicalDiskInfo[] GetPhysicalDisks();
+    DiskDetailInfo[] GetDetailedDiskInventory() => Array.Empty<DiskDetailInfo>();
     bool PrepareAndFormatDisk(int diskIndex, out string? assignedDriveLetter, out string message);
     bool PrepareAndFormatBootableDisk(int diskIndex, out string? assignedDriveLetter, out bool bootloaderInstalled, out string message) {
         bootloaderInstalled = false;
         return PrepareAndFormatDisk(diskIndex, out assignedDriveLetter, out message);
     }
+    bool TryAssignDriveLetter(int diskIndex, int partitionIndex, string newDriveLetter, out string message) {
+        message = "Drive letter reassignment is unavailable.";
+        return false;
+    }
+    bool TryFormatPartition(int diskIndex, int partitionIndex, string fileSystem, out string message) {
+        message = "Partition formatting is unavailable.";
+        return false;
+    }
+    void RescanDisks() { }
     BootableDriveInfo[] DiscoverBootableDrives() => Array.Empty<BootableDriveInfo>();
     PersistedDriveMapping[] GetPersistedDriveMappings() => Array.Empty<PersistedDriveMapping>();
     bool RemovePersistedDriveMapping(string letterOrKey, out string message) {
@@ -124,4 +171,10 @@ public interface IDiskManagementService {
         message = "Drive switch service is unavailable.";
         return false;
     }
+}
+
+public interface IEntropyProvider {
+    bool IsHardwareBacked { get; }
+    void FillBytes(Span<byte> destination);
+    void StirEntropy(ulong sample);
 }

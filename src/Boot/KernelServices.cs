@@ -1,7 +1,9 @@
 #nullable enable
 using System;
+using yggdrasilKernel.Apps.DiskManagement;
 using yggdrasilKernel.Apps.FileExplorer;
 using yggdrasilKernel.Apps.Installer;
+using yggdrasilKernel.Apps.KeyboardDebugger;
 using yggdrasilKernel.Apps.Settings;
 using yggdrasilKernel.Apps.SystemMonitor;
 using yggdrasilKernel.Apps.Terminal;
@@ -20,6 +22,7 @@ using yggdrasilKernel.OS.Execution;
 using yggdrasilKernel.OS.Installer;
 using yggdrasilKernel.OS.PowerShell;
 using yggdrasilKernel.OS.Registry;
+using yggdrasilKernel.OS.Security;
 using yggdrasilKernel.OS.Session;
 using yggdrasilKernel.OS.Time;
 using yggdrasilKernel.PreOs.BootMenu;
@@ -116,6 +119,7 @@ public sealed class KernelServices {
         IClock clock = new HardwareClockService();
         IKernelLog logger = new KernelLogger(clock);
         PreOsConsoleLogSink preOsLogSink = new();
+        IEntropyProvider entropyProvider = new HardwareEntropyProvider(clock);
 
         logger.AttachSink(preOsLogSink);
         YVolumeManager.ConfigureLog(logger);
@@ -140,6 +144,19 @@ public sealed class KernelServices {
             logger
         );
         ISessionManager sessionManager = new SessionManager(logger);
+        IUserVaultService userVaultService = new UserVaultService(
+            systemVolumeService,
+            fileSystemService,
+            entropyProvider,
+            logger
+        );
+        IClipboardService clipboardService = new ClipboardService(
+            userVaultService,
+            entropyProvider,
+            clock,
+            logger
+        );
+        IContextMenuService contextMenuService = new ContextMenuOverlay();
         ITimeService timeService = new TimeService(
             clock,
             registryService,
@@ -182,7 +199,8 @@ public sealed class KernelServices {
             systemVolumeService,
             fileSystemService,
             logger,
-            liveAssetProvider
+            liveAssetProvider,
+            sessionManager
         );
 
         IExecutableFormatDetector executableDetector = new BinaryHeaderDetector(
@@ -204,8 +222,9 @@ public sealed class KernelServices {
             logger,
             () => displayModeController.GetOrAcquireFullScreenCanvas()
         );
-        IInputService inputService = new InputRouter();
-        IWindowManager windowManager = new WindowManagerService(compositor, logger);
+        IKeyDebugLogService keyDebugLogService = new KeyDebugLogService(clock.GetUtcNow);
+        IInputService inputService = new InputRouter(keyDebugLogService, clock.GetUtcNow);
+        IWindowManager windowManager = new WindowManagerService(compositor, logger, contextMenuService);
         IPowerShellEngine powerShellEngine = new PowerShellEngine(
             systemVolumeService,
             fileSystemService,
@@ -228,7 +247,10 @@ public sealed class KernelServices {
                 timeService,
                 accountService,
                 sessionManager,
-                logger
+                logger,
+                userVaultService,
+                clipboardService,
+                contextMenuService
             )
         );
         appRegistry.Register(
@@ -236,7 +258,9 @@ public sealed class KernelServices {
                 systemVolumeService,
                 fileSystemService,
                 executableDispatcher,
-                logger
+                logger,
+                clipboardService,
+                contextMenuService
             )
         );
         appRegistry.Register(
@@ -254,7 +278,9 @@ public sealed class KernelServices {
         appRegistry.Register(
             new TerminalAppDescriptor(
                 powerShellEngine,
-                logger
+                logger,
+                clipboardService,
+                contextMenuService
             )
         );
         appRegistry.Register(
@@ -263,6 +289,21 @@ public sealed class KernelServices {
                 bootEnvironmentService,
                 timeService,
                 powerService,
+                logger
+            )
+        );
+        appRegistry.Register(
+            new KeyboardDebuggerAppDescriptor(
+                keyDebugLogService,
+                logger
+            )
+        );
+        appRegistry.Register(
+            new DiskManagementAppDescriptor(
+                diskManagementService,
+                assetService,
+                systemVolumeService,
+                contextMenuService,
                 logger
             )
         );
@@ -296,7 +337,12 @@ public sealed class KernelServices {
             () => displayModeController.EnterGraphicalMode(),
             registryService,
             displayModeController,
-            bootEnvironmentService
+            bootEnvironmentService,
+            onApplyBootTarget: null,
+            vaultService: userVaultService,
+            clipboardService: clipboardService,
+            contextMenu: contextMenuService,
+            keyDebugLog: keyDebugLogService
         );
 
         return new KernelServices(

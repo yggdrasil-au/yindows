@@ -33,9 +33,11 @@ public sealed class LoginScreenView : IUiScreen {
     private readonly IKernelLog? _log;
     private readonly LiveBackgroundController? _liveBackground;
     private readonly ITimeService? _timeService;
+    private readonly IUserVaultService? _vaultService;
+    private readonly IClipboardService? _clipboardService;
 
     private readonly List<UserAccount> _accounts = new();
-    private readonly StringBuilder _passwordBuffer = new();
+    private readonly TextEditState _passwordEdit = new(MaxPasswordLength, isPassword: true);
 
     private ICompositor? _compositor;
     private bool _fullRedrawNeeded = true;
@@ -59,7 +61,9 @@ public sealed class LoginScreenView : IUiScreen {
         IAssetService assetService,
         IKernelLog? log = null,
         LiveBackgroundController? liveBackground = null,
-        ITimeService? timeService = null
+        ITimeService? timeService = null,
+        IUserVaultService? vaultService = null,
+        IClipboardService? clipboardService = null
     ) {
         _accountService = accountService ?? throw new ArgumentNullException(nameof(accountService));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
@@ -67,6 +71,8 @@ public sealed class LoginScreenView : IUiScreen {
         _log = log;
         _liveBackground = liveBackground;
         _timeService = timeService;
+        _vaultService = vaultService;
+        _clipboardService = clipboardService;
     }
 
     /* :: :: Constructor :: END :: */
@@ -76,7 +82,7 @@ public sealed class LoginScreenView : IUiScreen {
     public void OnEnter(ICompositor compositor) {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _fullRedrawNeeded = true;
-        _passwordBuffer.Clear();
+        _passwordEdit.Clear();
         _errorMessage = string.Empty;
         _capsLockActive = false;
         _caretVisible = true;
@@ -92,7 +98,7 @@ public sealed class LoginScreenView : IUiScreen {
     }
 
     public void OnExit() {
-        _passwordBuffer.Clear();
+        _passwordEdit.Clear();
         _errorMessage = string.Empty;
         _compositor = null;
         _log?.Info("LoginScreen", "Exited LoginScreen.");
@@ -186,33 +192,29 @@ public sealed class LoginScreenView : IUiScreen {
                     }
                     break;
                 case ConsoleKey.Escape:
-                    if (_passwordBuffer.Length > 0 || _errorMessage.Length > 0) {
-                        _passwordBuffer.Clear();
+                    if (_passwordEdit.Text.Length > 0 || _errorMessage.Length > 0) {
+                        _passwordEdit.Clear();
                         _errorMessage = string.Empty;
                         _compositor?.Invalidate(layout.CenterCardRect);
                     }
                     break;
-                case ConsoleKey.Backspace:
-                    if (selectedAccount.HasPassword && _passwordBuffer.Length > 0) {
-                        _passwordBuffer.Remove(_passwordBuffer.Length - 1, 1);
-                        _errorMessage = string.Empty;
-                        _lastTypingTime = localNow;
-                        _caretVisible = true;
-                        _compositor?.Invalidate(layout.PasswordBoxRect);
-                        _compositor?.Invalidate(layout.ErrorTextRect);
-                    }
-                    break;
                 default:
-                    if (selectedAccount.HasPassword &&
-                        !char.IsControl(key.KeyChar) &&
-                        key.KeyChar != '\0' &&
-                        _passwordBuffer.Length < MaxPasswordLength) {
-                        _passwordBuffer.Append(key.KeyChar);
-                        _errorMessage = string.Empty;
-                        _lastTypingTime = localNow;
-                        _caretVisible = true;
-                        _compositor?.Invalidate(layout.PasswordBoxRect);
-                        _compositor?.Invalidate(layout.ErrorTextRect);
+                    if (selectedAccount.HasPassword) {
+                        bool handled = _passwordEdit.HandleKey(
+                            key,
+                            pasteProvider: () => _clipboardService is not null && _clipboardService.TryGetText(out string p) ? p : null,
+                            copySink: null,
+                            out bool textChanged
+                        );
+                        if (handled) {
+                            if (textChanged) {
+                                _errorMessage = string.Empty;
+                            }
+                            _lastTypingTime = localNow;
+                            _caretVisible = true;
+                            _compositor?.Invalidate(layout.PasswordBoxRect);
+                            _compositor?.Invalidate(layout.ErrorTextRect);
+                        }
                     }
                     break;
             }
@@ -347,7 +349,7 @@ public sealed class LoginScreenView : IUiScreen {
             int maxTextWidth = Math.Max(32, layout.PasswordInputRect.Width - padX * 2);
 
             string? drawnMasked = null;
-            if (_passwordBuffer.Length == 0) {
+            if (_passwordEdit.Text.Length == 0) {
                 compositor.DrawText(
                     "Password",
                     textX,
@@ -356,7 +358,11 @@ public sealed class LoginScreenView : IUiScreen {
                     FallbackAssets.TextMutedArgb
                 );
             } else {
-                drawnMasked = BuildClippedMask(compositor, _passwordBuffer.Length, layout.ControlFontSize, maxTextWidth);
+                drawnMasked = BuildClippedMask(compositor, _passwordEdit.Text.Length, layout.ControlFontSize, maxTextWidth);
+                if (_passwordEdit.HasSelection) {
+                    int selW = Math.Min(maxTextWidth, compositor.MeasureTextWidth(drawnMasked, layout.ControlFontSize));
+                    compositor.FillRect(new UiRect(textX, textY, selW, textHeight), FallbackAssets.AccentBlueArgb);
+                }
                 compositor.DrawText(
                     drawnMasked,
                     textX,
@@ -367,9 +373,13 @@ public sealed class LoginScreenView : IUiScreen {
             }
 
             if (_caretVisible) {
-                int caretX = drawnMasked is null
+                int caretPrefixLen = drawnMasked is null
+                    ? 0
+                    : Math.Clamp(_passwordEdit.CaretIndex, 0, drawnMasked.Length);
+                string caretPrefix = drawnMasked is null ? string.Empty : drawnMasked.Substring(0, caretPrefixLen);
+                int caretX = caretPrefix.Length == 0
                     ? textX
-                    : Math.Min(layout.PasswordInputRect.Right - padX, textX + compositor.MeasureTextWidth(drawnMasked, layout.ControlFontSize) + 2);
+                    : Math.Min(layout.PasswordInputRect.Right - padX, textX + compositor.MeasureTextWidth(caretPrefix, layout.ControlFontSize) + 1);
                 int caretW = Math.Max(2, UiScaling.Scale(2, layout.ScalePercent));
                 int caretH = Math.Min(layout.PasswordInputRect.Height - 6, Math.Max(textHeight, UiScaling.Scale(18, layout.ScalePercent)));
                 int caretY = layout.PasswordInputRect.Y + Math.Max(3, (layout.PasswordInputRect.Height - caretH) / 2);
@@ -579,7 +589,7 @@ public sealed class LoginScreenView : IUiScreen {
     private void SelectAccount(int index, LoginScreenLayout layout) {
         _selectedIndex = Math.Clamp(index, 0, _accounts.Count - 1);
         EnsureSelectionVisible();
-        _passwordBuffer.Clear();
+        _passwordEdit.Clear();
         _errorMessage = string.Empty;
         _caretVisible = true;
         _lastTypingTime = DateTime.MinValue;
@@ -602,18 +612,20 @@ public sealed class LoginScreenView : IUiScreen {
 
     private UiTransitionRequest TryAuthenticateSelectedAccount(LoginScreenLayout layout) {
         UserAccount account = _accounts[_selectedIndex];
-        string password = account.HasPassword ? _passwordBuffer.ToString() : string.Empty;
+        string password = account.HasPassword ? _passwordEdit.Text : string.Empty;
         AuthResult result = _accountService.Authenticate(account.Username, password);
 
         if (result.Succeeded && result.Account is not null) {
-            _passwordBuffer.Clear();
+            _vaultService?.UnlockForSession(result.Account, password, out _);
+            _clipboardService?.SetLocked(false);
+            _passwordEdit.Clear();
             _errorMessage = string.Empty;
             _sessionManager.SignIn(result.Account);
             _log?.Info("LoginScreen", $"Authenticated '{result.Account.Username}'.");
             return new UiTransitionRequest(UiTransitionIntent.ShowDesktop, $"Signed in as {result.Account.Username}");
         }
 
-        _passwordBuffer.Clear();
+        _passwordEdit.Clear();
         _errorMessage = string.IsNullOrWhiteSpace(result.Message)
             ? "The password is incorrect. Try again."
             : result.Message;

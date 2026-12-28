@@ -46,6 +46,8 @@ public sealed class TerminalClient : IWindowClient {
     private readonly IPowerShellEngine _engine;
     private readonly IPowerShellSession _session;
     private readonly IKernelLog _log;
+    private readonly IClipboardService? _clipboard;
+    private readonly IContextMenuService? _contextMenu;
     private readonly List<UiControl> _controls = new();
 
     private IWindowHost? _host;
@@ -53,7 +55,7 @@ public sealed class TerminalClient : IWindowClient {
     private int _lastScalePercent = 100;
     private int _hoveredControlIndex = -1;
 
-    private string _inputText = string.Empty;
+    private readonly TextEditState _inputEdit = new(MaxInputLength);
     private int _scrollOffsetFromTop;
     private bool _pinnedToBottom = true;
     private int _visibleLines = 18;
@@ -62,9 +64,16 @@ public sealed class TerminalClient : IWindowClient {
     // //
     /* :: :: Constructor :: START :: */
 
-    public TerminalClient(IPowerShellEngine engine, IKernelLog log) {
+    public TerminalClient(
+        IPowerShellEngine engine,
+        IKernelLog log,
+        IClipboardService? clipboard = null,
+        IContextMenuService? contextMenu = null
+    ) {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _clipboard = clipboard;
+        _contextMenu = contextMenu;
         _session = _engine.CreateSession();
     }
 
@@ -75,7 +84,7 @@ public sealed class TerminalClient : IWindowClient {
     public string CurrentLocation => _session.CurrentLocation;
     public string Prompt => _session.Prompt;
     public IReadOnlyList<PsOutputLine> OutputLines => _session.Transcript;
-    public string InputText => _inputText;
+    public string InputText => _inputEdit.Text;
 
     /* :: :: Properties :: END :: */
     // //
@@ -124,6 +133,40 @@ public sealed class TerminalClient : IWindowClient {
 
         if (input.LeftJustPressed && nextHover >= 0 && nextHover < _controls.Count) {
             ExecuteControl(_controls[nextHover]);
+        }
+
+        if (input.RightJustPressed && _contextMenu is not null && _clientBounds.Contains(input.MouseX, input.MouseY)) {
+            bool hasClipText = _clipboard is not null && _clipboard.TryGetText(out _);
+            bool hasOutput = _session.Transcript.Count > 0;
+            _contextMenu.Show(input.MouseX, input.MouseY, new ContextMenuItem[] {
+                new("copy-in", "Copy Input", "Ctrl+C", _clipboard is not null && _inputEdit.Text.Length > 0, false, () => {
+                    string val = _inputEdit.HasSelection ? _inputEdit.GetSelectedText() : _inputEdit.Text;
+                    _clipboard?.SetText(val);
+                }),
+                new("copy-out", "Copy Last Output Line", "", _clipboard is not null && hasOutput, false, () => {
+                    if (_session.Transcript.Count > 0) {
+                        _clipboard?.SetText(_session.Transcript[_session.Transcript.Count - 1].Text);
+                    }
+                }),
+                new("paste", "Paste", "Ctrl+V", hasClipText, false, () => {
+                    if (_clipboard is not null && _clipboard.TryGetText(out string pasted)) {
+                        _inputEdit.InsertText(pasted);
+                        _host?.Invalidate();
+                    }
+                }),
+                new("selall", "Select All Input", "Ctrl+A", _inputEdit.Text.Length > 0, false, () => {
+                    _inputEdit.SelectAll();
+                    _host?.Invalidate();
+                }),
+                new("sep", string.Empty, string.Empty, false, true),
+                new("clear", "Clear Transcript", "Ctrl+L", true, false, () => {
+                    _session.ClearTranscript();
+                    _scrollOffsetFromTop = 0;
+                    _pinnedToBottom = true;
+                    _host?.Invalidate();
+                }),
+            });
+            return;
         }
 
         if (isFocused && input.Keys.Count > 0) {
@@ -195,15 +238,31 @@ public sealed class TerminalClient : IWindowClient {
         }
 
         int promptY = promptBar.Y + Math.Max(0, (promptBarH - compositor.MeasureTextHeight(font)) / 2);
-        string cursor = isFocused ? "_" : string.Empty;
-        string promptDisplay = $"{_session.Prompt}{_inputText}{cursor}";
-        compositor.DrawText(
-            ClipText(compositor, promptDisplay, font, Math.Max(20, promptBar.Width - pad * 2)),
-            promptBar.X + pad,
-            promptY,
-            font,
-            TextPrimaryArgb
-        );
+        int textX = promptBar.X + pad;
+        int promptW = compositor.MeasureTextWidth(_session.Prompt, font);
+        int textMaxW = Math.Max(20, promptBar.Width - pad * 2);
+        string inputText = _inputEdit.Text;
+        compositor.DrawText(_session.Prompt, textX, promptY, font, LineCommandArgb);
+
+        int inputX = textX + promptW;
+        int inputMaxW = Math.Max(12, textMaxW - promptW);
+        string clippedInput = ClipText(compositor, inputText, font, inputMaxW);
+        if (_inputEdit.HasSelection && clippedInput.Length > 0) {
+            int selStart = Math.Clamp(_inputEdit.SelectionStart, 0, clippedInput.Length);
+            int selEnd = Math.Clamp(_inputEdit.SelectionStart + _inputEdit.SelectionLength, selStart, clippedInput.Length);
+            int sx0 = inputX + compositor.MeasureTextWidth(clippedInput.Substring(0, selStart), font);
+            int sx1 = inputX + compositor.MeasureTextWidth(clippedInput.Substring(0, selEnd), font);
+            compositor.FillRect(new UiRect(sx0, promptY, Math.Max(2, sx1 - sx0), compositor.MeasureTextHeight(font)), AccentArgb);
+        }
+        if (clippedInput.Length > 0) {
+            compositor.DrawText(clippedInput, inputX, promptY, font, TextPrimaryArgb);
+        }
+        if (isFocused) {
+            int caretPos = Math.Clamp(_inputEdit.CaretIndex, 0, clippedInput.Length);
+            int caretX = inputX + compositor.MeasureTextWidth(clippedInput.Substring(0, caretPos), font);
+            int ch = Math.Max(10, compositor.MeasureTextHeight(font));
+            compositor.FillRect(new UiRect(Math.Min(promptBar.Right - pad, caretX), promptY, Math.Max(2, compositor.Scale(2)), ch), TextPrimaryArgb);
+        }
     }
 
     /* :: :: IWindowClient :: END :: */
@@ -323,32 +382,39 @@ public sealed class TerminalClient : IWindowClient {
         for (int i = 0; i < keys.Count; i++) {
             UiKeyPress key = keys[i];
             if (key.Key == ConsoleKey.Enter) {
-                string toRun = _inputText;
-                _inputText = string.Empty;
+                string toRun = _inputEdit.Text;
+                _inputEdit.Clear();
                 ExecuteCommand(toRun);
                 return;
             }
-            if (key.Key == ConsoleKey.Escape) {
-                if (_inputText.Length > 0) {
-                    _inputText = string.Empty;
+            if (key.Control && !key.Alt && !key.IsWinKey && key.Key == ConsoleKey.L) {
+                _session.ClearTranscript();
+                _scrollOffsetFromTop = 0;
+                _pinnedToBottom = true;
+                dirty = true;
+                continue;
+            }
+            if (key.Control && !key.Alt && !key.IsWinKey && key.Key == ConsoleKey.C && !_inputEdit.HasSelection) {
+                if (_inputEdit.Text.Length > 0) {
+                    _inputEdit.Clear();
                     dirty = true;
                 }
                 continue;
             }
-            if (key.Key == ConsoleKey.Backspace) {
-                if (_inputText.Length > 0) {
-                    _inputText = _inputText.Substring(0, _inputText.Length - 1);
+            if (key.Key == ConsoleKey.Escape) {
+                if (_inputEdit.Text.Length > 0) {
+                    _inputEdit.Clear();
                     dirty = true;
                 }
                 continue;
             }
             if (key.Key == ConsoleKey.UpArrow) {
-                _inputText = _session.RecallHistoryUp();
+                _inputEdit.SetText(_session.RecallHistoryUp(), recordUndo: true);
                 dirty = true;
                 continue;
             }
             if (key.Key == ConsoleKey.DownArrow) {
-                _inputText = _session.RecallHistoryDown();
+                _inputEdit.SetText(_session.RecallHistoryDown(), recordUndo: true);
                 dirty = true;
                 continue;
             }
@@ -360,8 +426,11 @@ public sealed class TerminalClient : IWindowClient {
                 ScrollLines(Math.Max(1, _visibleLines - 1));
                 continue;
             }
-            if (key.KeyChar >= ' ' && key.KeyChar <= '~' && _inputText.Length < MaxInputLength) {
-                _inputText += key.KeyChar;
+            if (_inputEdit.HandleKey(
+                    key,
+                    pasteProvider: () => _clipboard is not null && _clipboard.TryGetText(out string p) ? p : null,
+                    copySink: text => _clipboard?.SetText(text),
+                    out bool _)) {
                 dirty = true;
             }
         }

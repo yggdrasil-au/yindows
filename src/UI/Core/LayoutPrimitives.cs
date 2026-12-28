@@ -533,7 +533,7 @@ public sealed class DesktopLayout {
         int trayWidth = UiScaling.Scale(156, scale);
         int trayRightMargin = UiScaling.Scale(14, scale);
         int startMenuWidth = UiScaling.Scale(560, scale);
-        int startMenuHeight = UiScaling.Scale(430, scale);
+        int startMenuHeight = UiScaling.Scale(490, scale);
         int pad = UiScaling.Scale(16, scale);
         int headerHeight = UiScaling.Scale(58, scale);
         int footerHeight = UiScaling.Scale(58, scale);

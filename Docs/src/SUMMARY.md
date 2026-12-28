@@ -11,6 +11,7 @@
 - [OS Services (Registry, Accounts, Time, Execution)](./current/os-services.md)
 - [Yggdrasil PowerShell 7 Engine](./current/powershell.md)
 - [Graphical Shell and Compositor](./current/ui-shell.md)
+- [OS & Application Feature Matrix and Gaps](./current/feature-matrix.md)
 
 # Part II — Active Implementation
 
@@ -36,6 +37,8 @@
 - [Long-Term Roadmap and Goals](./concepts/roadmap-and-goals.md)
 - [Live Boot & OS Installer Plan](./concepts/live-boot-and-installer.md)
 - [macOS-Style Live Backgrounds Plan](./concepts/live-backgrounds.md)
+- [Planned Desktop & Application UX Features](./concepts/desktop-ux-and-app-features.md)
+- [Per-User Data & Clipboard Encryption](./concepts/user-data-encryption.md)
 - [Native Installer and Package Ownership](./concepts/native-installer-and-ownership.md)
 - [Foreign-OS Compatibility Sandboxes](./concepts/foreign-os-compatibility-sandboxes.md)
 - [Privilege Isolation and Syscall Boundaries](./concepts/privilege-isolation-and-syscalls.md)

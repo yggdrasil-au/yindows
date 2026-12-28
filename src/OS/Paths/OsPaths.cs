@@ -8,6 +8,7 @@ public static class OsPaths {
     public const string WindowsDirectory = @"C:\Windows";
     public const string YindowsDirectory = @"C:\Yindows";
     public const string ConfigDirectory = @"C:\Yindows\Config";
+    public const string UsersDirectory = @"C:\Yindows\Users";
     public const string WallpapersDirectory = @"C:\Yindows\Wallpapers";
     public const string DynamicWallpapersDirectory = @"C:\Yindows\Wallpapers\Dynamic";
     public const string LiveWallpapersDirectory = @"C:\Yindows\Wallpapers\Live";
@@ -19,6 +20,7 @@ public static class OsPaths {
     public const string LockWallpaperPath = @"C:\Windows\Web\Screen\img100.png";
     public const string CursorPath = @"C:\Windows\Cursors\aero_arrow.png";
     public const string StartLogoPath = @"C:\Windows\System32\start_logo.png";
+    public const string DiskMgmtMscPath = @"C:\Windows\System32\diskmgmt.msc";
 
     public const string SystemRegistrySlotA = @"C:\Yindows\Config\system.reg.a";
     public const string SystemRegistrySlotB = @"C:\Yindows\Config\system.reg.b";

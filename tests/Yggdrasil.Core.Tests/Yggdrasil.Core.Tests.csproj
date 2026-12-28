@@ -23,6 +23,11 @@
         <Compile Include="..\..\src\OS\Accounts\ManagedCrypto.cs" Link="Linked\OS\Accounts\ManagedCrypto.cs" />
         <Compile Include="..\..\src\OS\Accounts\AccountStoreSerializer.cs" Link="Linked\OS\Accounts\AccountStoreSerializer.cs" />
         <Compile Include="..\..\src\OS\Accounts\AccountService.cs" Link="Linked\OS\Accounts\AccountService.cs" />
+        <Compile Include="..\..\src\OS\Security\ManagedAead.cs" Link="Linked\OS\Security\ManagedAead.cs" />
+        <Compile Include="..\..\src\OS\Security\UserVaultService.cs" Link="Linked\OS\Security\UserVaultService.cs" />
+        <Compile Include="..\..\src\OS\Security\ClipboardService.cs" Link="Linked\OS\Security\ClipboardService.cs" />
+        <Compile Include="..\..\src\UI\Core\ContextMenuOverlay.cs" Link="Linked\UI\Core\ContextMenuOverlay.cs" />
+        <Compile Include="..\..\src\UI\Core\KeyDebugLogService.cs" Link="Linked\UI\Core\KeyDebugLogService.cs" />
         <Compile Include="..\..\src\OS\Time\TimeZones.cs" Link="Linked\OS\Time\TimeZones.cs" />
         <Compile Include="..\..\src\OS\Time\TimeZoneCatalog.Generated.cs" Link="Linked\OS\Time\TimeZoneCatalog.Generated.cs" />
         <Compile Include="..\..\src\OS\Time\TimeService.cs" Link="Linked\OS\Time\TimeService.cs" />

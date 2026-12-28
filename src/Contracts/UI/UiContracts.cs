@@ -126,3 +126,21 @@ public interface IUiScreen {
     UiTransitionRequest Update(UiInputSnapshot input, DateTime localNow);
     void Render(ICompositor compositor);
 }
+
+public sealed record ContextMenuItem(
+    string Id,
+    string Label,
+    string ShortcutHint = "",
+    bool Enabled = true,
+    bool IsSeparator = false,
+    Action? OnClick = null
+);
+
+public interface IContextMenuService {
+    bool IsOpen { get; }
+    UiRect Bounds { get; }
+    void Show(int anchorX, int anchorY, IReadOnlyList<ContextMenuItem> items);
+    void Close();
+    bool Update(UiInputSnapshot input, int screenWidth, int screenHeight, int scalePercent);
+    void Render(ICompositor compositor);
+}

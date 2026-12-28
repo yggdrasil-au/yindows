@@ -108,9 +108,11 @@ public sealed class WindowManagerService : IWindowManager {
 
     private readonly ICompositor _compositor;
     private readonly IKernelLog? _log;
+    private readonly IContextMenuService? _contextMenu;
     private readonly List<WindowEntry> _windows = new();
     private readonly List<WindowEntry> _zOrder = new();
     private readonly List<int> _pendingCloseIds = new();
+    private readonly List<int> _showDesktopHiddenIds = new();
 
     private UiRect _workArea;
     private int _nextWindowId = 1;
@@ -133,9 +135,10 @@ public sealed class WindowManagerService : IWindowManager {
     // //
     /* :: :: Constructor :: START :: */
 
-    public WindowManagerService(ICompositor compositor, IKernelLog? log = null) {
+    public WindowManagerService(ICompositor compositor, IKernelLog? log = null, IContextMenuService? contextMenu = null) {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _log = log;
+        _contextMenu = contextMenu;
         _workArea = new UiRect(0, 0, Math.Max(640, compositor.Width), Math.Max(420, compositor.Height - 42));
         _lastScalePercent = GetScalePercent();
     }
@@ -390,6 +393,96 @@ public sealed class WindowManagerService : IWindowManager {
         return true;
     }
 
+    public bool SnapWindow(int windowId, WindowSnapSide side) {
+        WindowEntry? entry = FindById(windowId);
+        if (entry is null) {
+            return false;
+        }
+
+        if (side == WindowSnapSide.Maximize) {
+            return entry.State == WindowState.Maximized || ToggleMaximize(windowId);
+        }
+        if (side == WindowSnapSide.Restore) {
+            if (entry.State == WindowState.Minimized) {
+                return FocusWindow(windowId);
+            }
+            if (entry.State == WindowState.Maximized) {
+                return ToggleMaximize(windowId);
+            }
+            UiRect oldB = entry.Bounds;
+            entry.Bounds = ClampWindowBounds(entry.NormalBounds);
+            entry.ClientBounds = ComputeClientBounds(entry.Bounds);
+            entry.Client.OnResized(entry.ClientBounds);
+            _compositor.Invalidate(oldB);
+            _compositor.Invalidate(entry.Bounds);
+            return true;
+        }
+
+        UiRect oldBounds = entry.Bounds;
+        if (entry.State == WindowState.Normal) {
+            entry.NormalBounds = entry.Bounds;
+        }
+        entry.State = WindowState.Normal;
+        int halfW = Math.Max(360, _workArea.Width / 2);
+        entry.Bounds = side == WindowSnapSide.Left
+            ? new UiRect(_workArea.X, _workArea.Y, halfW, _workArea.Height)
+            : new UiRect(_workArea.X + _workArea.Width - halfW, _workArea.Y, halfW, _workArea.Height);
+        entry.ClientBounds = ComputeClientBounds(entry.Bounds);
+        entry.Client.OnResized(entry.ClientBounds);
+        FocusWindow(windowId);
+        _compositor.Invalidate(oldBounds);
+        _compositor.Invalidate(entry.Bounds);
+        return true;
+    }
+
+    public bool CycleFocus(bool reverse = false) {
+        if (_windows.Count == 0) {
+            return false;
+        }
+
+        int currentIdx = -1;
+        if (_focusedWindowId.HasValue) {
+            for (int i = 0; i < _windows.Count; i++) {
+                if (_windows[i].Id == _focusedWindowId.Value) {
+                    currentIdx = i;
+                    break;
+                }
+            }
+        }
+
+        int step = reverse ? -1 : 1;
+        int nextIdx = currentIdx < 0
+            ? 0
+            : ((currentIdx + step) % _windows.Count + _windows.Count) % _windows.Count;
+        return FocusWindow(_windows[nextIdx].Id);
+    }
+
+    public void ToggleShowDesktop() {
+        bool anyVisible = false;
+        for (int i = 0; i < _windows.Count; i++) {
+            if (_windows[i].State != WindowState.Minimized) {
+                anyVisible = true;
+                break;
+            }
+        }
+
+        if (anyVisible) {
+            _showDesktopHiddenIds.Clear();
+            for (int i = 0; i < _windows.Count; i++) {
+                if (_windows[i].State != WindowState.Minimized) {
+                    _showDesktopHiddenIds.Add(_windows[i].Id);
+                    ToggleMinimize(_windows[i].Id);
+                }
+            }
+            return;
+        }
+
+        for (int i = 0; i < _showDesktopHiddenIds.Count; i++) {
+            FocusWindow(_showDesktopHiddenIds[i]);
+        }
+        _showDesktopHiddenIds.Clear();
+    }
+
     public void ClearFocus() {
         if (!_focusedWindowId.HasValue) {
             return;
@@ -415,6 +508,7 @@ public sealed class WindowManagerService : IWindowManager {
             _windows.RemoveAt(_windows.Count - 1);
         }
         _zOrder.Clear();
+        _showDesktopHiddenIds.Clear();
         _compositor.Invalidate(_workArea);
     }
 
@@ -460,6 +554,26 @@ public sealed class WindowManagerService : IWindowManager {
             hoverButton = HitTestChromeButton(topAtPointer, input.MouseX, input.MouseY);
         }
         UpdateChromeHover(topAtPointer?.Id, hoverButton);
+
+        if (input.RightJustPressed && topAtPointer is not null && _contextMenu is not null) {
+            UiRect titleBarRect = GetTitleBarRect(topAtPointer.Bounds);
+            if (titleBarRect.Contains(input.MouseX, input.MouseY)) {
+                FocusWindow(topAtPointer.Id);
+                int winId = topAtPointer.Id;
+                WindowState state = topAtPointer.State;
+                _contextMenu.Show(input.MouseX, input.MouseY, new ContextMenuItem[] {
+                    new("restore", "Restore", "", state != WindowState.Normal, false, () => SnapWindow(winId, WindowSnapSide.Restore)),
+                    new("snap-l", "Snap Left", "Win+Left", true, false, () => SnapWindow(winId, WindowSnapSide.Left)),
+                    new("snap-r", "Snap Right", "Win+Right", true, false, () => SnapWindow(winId, WindowSnapSide.Right)),
+                    new("min", "Minimize", "Win+Down", state != WindowState.Minimized, false, () => ToggleMinimize(winId)),
+                    new("max", "Maximize", "Win+Up", state != WindowState.Maximized, false, () => SnapWindow(winId, WindowSnapSide.Maximize)),
+                    new("sep", string.Empty, string.Empty, false, true, null),
+                    new("close", "Close", "Alt+F4", true, false, () => EnqueueClose(winId)),
+                });
+                FlushPendingCloses();
+                return true;
+            }
+        }
 
         bool chromeConsumedClick = false;
         if (input.LeftJustPressed) {

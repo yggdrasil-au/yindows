@@ -6,7 +6,9 @@
 
 ## Candidate Areas
 
-- **Hardware CSPRNG Entropy**: Add a HAL random-number provider (`RDRAND`/`RDSEED` on x64, `RNDR` on ARM64, or virtio-rng in QEMU) to replace the interim UTC-tick + monotonic-counter salt seeding in `ManagedCrypto`.
+- **Hardware CSPRNG Entropy**: Add a HAL random-number provider (`RDRAND`/`RDSEED` on x64, `RNDR` on ARM64, or virtio-rng in QEMU) to replace the interim UTC-tick + monotonic-counter salt seeding in `ManagedCrypto`. Direct prerequisite for [Per-User Data & Clipboard Encryption](./user-data-encryption.md).
+- **Desktop & App Editing UX**: Shared text editing/selection, global shortcuts (`Alt+Tab`, `Win+L`, `Ctrl+C/X/V/A/Z/Y`), right-click context menus, encrypted clipboard & history (`Win+V`), and window snapping. See [Planned Desktop & Application UX Features](./desktop-ux-and-app-features.md) and [OS & Application Feature Matrix and Gaps](../current/feature-matrix.md).
+- **Per-User Vault & Encrypted Clipboard**: KEK/DEK envelope encryption (`ManagedPbkdf2` + `HKDF-SHA256` + pure-managed `ChaCha20-Poly1305`) for clipboard, history, secrets, and `HKCU\`. See [Per-User Data & Clipboard Encryption](./user-data-encryption.md).
 - **Compositor Evolution**: Double-buffered hardware page-flipping when Cosmos exposes surface flip APIs (multi-region damage tracking via `DirtyRegionTracker` and live backgrounds are now implemented).
 - **External OS Boot Chainloading**: Upgrade detected Windows/Linux preview entries in `BootMenuView` and `BootMenuController` to actual boot handoff/chainloading.
 - **Network Time Sync (`NTP`)**: Wire `src/Kernel/Network/NetworkClock.cs` into `ITimeService` for optional boot-time UTC synchronization when a NIC is present in QEMU.

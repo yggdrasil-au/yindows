@@ -75,7 +75,8 @@ public static class ShellLineEditor {
             int scrollDelta = MouseManager.ScrollDelta;
             if (scrollDelta != 0) {
                 MouseManager.ResetScrollDelta();
-                ShellOutput.ScrollBy(scrollDelta * 3, prompt, buffer.ToString(), cursor);
+                // Negate PS/2 delta so wheel up (+ in ShellOutput.ScrollBy) moves toward older lines.
+                ShellOutput.ScrollBy(-scrollDelta * 3, prompt, buffer.ToString(), cursor);
             }
 
             if (!Console.KeyAvailable) {

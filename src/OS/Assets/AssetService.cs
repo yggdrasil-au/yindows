@@ -26,6 +26,7 @@ public sealed class AssetService : IAssetService {
     private readonly IFileSystemService _fileSystem;
     private readonly IKernelLog? _log;
     private readonly ILiveAssetProvider? _liveAssets;
+    private readonly ISessionManager? _sessionManager;
 
     private AssetLoadResult? _cachedFont;
     private AssetLoadResult? _cachedCursor;
@@ -42,13 +43,15 @@ public sealed class AssetService : IAssetService {
         ISystemVolumeService volumeService,
         IFileSystemService fileSystem,
         IKernelLog? log = null,
-        ILiveAssetProvider? liveAssets = null
+        ILiveAssetProvider? liveAssets = null,
+        ISessionManager? sessionManager = null
     ) {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _volumeService = volumeService ?? throw new ArgumentNullException(nameof(volumeService));
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         _log = log;
         _liveAssets = liveAssets;
+        _sessionManager = sessionManager;
     }
 
     /* :: :: Constructors :: END :: */
@@ -56,13 +59,18 @@ public sealed class AssetService : IAssetService {
     /* :: :: Background Settings :: START :: */
 
     public BackgroundSettings GetDesktopBackgroundSettings() {
+        string? userPrefix = GetActiveUserDesktopKeyPrefix();
         return ReadBackgroundSettings(
+            userPrefix is not null ? userPrefix + "BackgroundMode" : OsRegistryKeys.DesktopBackgroundMode,
+            userPrefix is not null ? userPrefix + "BackgroundColor" : OsRegistryKeys.DesktopBackgroundColor,
+            userPrefix is not null ? userPrefix + "WallpaperPath" : OsRegistryKeys.DesktopWallpaperPath,
+            userPrefix is not null ? userPrefix + "LivePackId" : OsRegistryKeys.DesktopLivePackId,
+            DefaultDesktopColorArgb,
+            OsPaths.DesktopWallpaperPath,
             OsRegistryKeys.DesktopBackgroundMode,
             OsRegistryKeys.DesktopBackgroundColor,
             OsRegistryKeys.DesktopWallpaperPath,
-            OsRegistryKeys.DesktopLivePackId,
-            DefaultDesktopColorArgb,
-            OsPaths.DesktopWallpaperPath
+            OsRegistryKeys.DesktopLivePackId
         );
     }
 
@@ -80,11 +88,13 @@ public sealed class AssetService : IAssetService {
     public bool SetDesktopBackgroundImage(string path, out string error) {
         _cachedDesktopWallpaperPath = null;
         _cachedDesktopWallpaper = null;
+        string? userPrefix = GetActiveUserDesktopKeyPrefix();
+        string targetName = userPrefix is not null ? $"desktop ({GetActiveAccountIdForLog()})" : "desktop";
         return SetBackgroundImage(
-            OsRegistryKeys.DesktopBackgroundMode,
-            OsRegistryKeys.DesktopWallpaperPath,
+            userPrefix is not null ? userPrefix + "BackgroundMode" : OsRegistryKeys.DesktopBackgroundMode,
+            userPrefix is not null ? userPrefix + "WallpaperPath" : OsRegistryKeys.DesktopWallpaperPath,
             path,
-            "desktop",
+            targetName,
             out error
         );
     }
@@ -92,11 +102,13 @@ public sealed class AssetService : IAssetService {
     public bool SetDesktopBackgroundColor(string hexColor, out string error) {
         _cachedDesktopWallpaperPath = null;
         _cachedDesktopWallpaper = null;
+        string? userPrefix = GetActiveUserDesktopKeyPrefix();
+        string targetName = userPrefix is not null ? $"desktop ({GetActiveAccountIdForLog()})" : "desktop";
         return SetBackgroundColor(
-            OsRegistryKeys.DesktopBackgroundMode,
-            OsRegistryKeys.DesktopBackgroundColor,
+            userPrefix is not null ? userPrefix + "BackgroundMode" : OsRegistryKeys.DesktopBackgroundMode,
+            userPrefix is not null ? userPrefix + "BackgroundColor" : OsRegistryKeys.DesktopBackgroundColor,
             hexColor,
-            "desktop",
+            targetName,
             out error
         );
     }
@@ -128,12 +140,14 @@ public sealed class AssetService : IAssetService {
     public bool SetDesktopLiveBackground(string packId, BackgroundMode mode, out string error) {
         _cachedDesktopWallpaperPath = null;
         _cachedDesktopWallpaper = null;
+        string? userPrefix = GetActiveUserDesktopKeyPrefix();
+        string targetName = userPrefix is not null ? $"desktop ({GetActiveAccountIdForLog()})" : "desktop";
         return SetLiveBackground(
-            OsRegistryKeys.DesktopBackgroundMode,
-            OsRegistryKeys.DesktopLivePackId,
+            userPrefix is not null ? userPrefix + "BackgroundMode" : OsRegistryKeys.DesktopBackgroundMode,
+            userPrefix is not null ? userPrefix + "LivePackId" : OsRegistryKeys.DesktopLivePackId,
             packId,
             mode,
-            "desktop",
+            targetName,
             out error
         );
     }
@@ -241,28 +255,35 @@ public sealed class AssetService : IAssetService {
 
     public bool TryReadTextAsset(string path, out string content) {
         content = string.Empty;
-        if (!_volumeService.HasSystemVolume || string.IsNullOrWhiteSpace(path)) {
+        if (string.IsNullOrWhiteSpace(path)) {
             return false;
         }
 
-        string resolved = ResolveSystemAssetPath(path.Trim());
-        try {
-            if (!_fileSystem.FileExists(resolved)) {
-                return false;
+        string trimmed = path.Trim();
+        if (_volumeService.HasSystemVolume) {
+            string resolved = ResolveSystemAssetPath(trimmed);
+            try {
+                if (_fileSystem.FileExists(resolved)) {
+                    long len = _fileSystem.GetFileLength(resolved);
+                    if (len > 0 && len <= 128 * 1024) {
+                        content = _fileSystem.ReadAllText(resolved);
+                        return true;
+                    }
+                }
+            } catch (IOException ex) {
+                _log?.Warning(LogSource, $"I/O error reading text asset '{resolved}': {ex.Message}");
+            } catch (UnauthorizedAccessException ex) {
+                _log?.Warning(LogSource, $"Access denied reading text asset '{resolved}': {ex.Message}");
             }
-            long len = _fileSystem.GetFileLength(resolved);
-            if (len <= 0 || len > 128 * 1024) {
-                return false;
-            }
-            content = _fileSystem.ReadAllText(resolved);
-            return true;
-        } catch (IOException ex) {
-            _log?.Warning(LogSource, $"I/O error reading text asset '{resolved}': {ex.Message}");
-            return false;
-        } catch (UnauthorizedAccessException ex) {
-            _log?.Warning(LogSource, $"Access denied reading text asset '{resolved}': {ex.Message}");
-            return false;
         }
+
+        string relPath = ExtractRelativeAssetPath(trimmed);
+        if (_liveAssets is not null && relPath.Length > 0 && _liveAssets.TryReadAsset(relPath, out byte[] liveBytes) && liveBytes.Length > 0 && liveBytes.Length <= 128 * 1024) {
+            content = System.Text.Encoding.UTF8.GetString(liveBytes);
+            return true;
+        }
+
+        return false;
     }
 
     public bool TryReadBinaryAsset(string path, long maxBytes, out byte[] bytes, out string error) {
@@ -651,15 +672,41 @@ public sealed class AssetService : IAssetService {
             | data[offset + 3];
     }
 
+    private string? GetActiveUserDesktopKeyPrefix() {
+        string? accountId = _sessionManager?.ActiveAccount?.AccountId;
+        if (string.IsNullOrWhiteSpace(accountId)) {
+            return null;
+        }
+        return $@"HKCU\{accountId.Trim()}\Desktop\";
+    }
+
+    private string GetActiveAccountIdForLog() {
+        return _sessionManager?.ActiveAccount?.Username ?? _sessionManager?.ActiveAccount?.AccountId ?? "user";
+    }
+
+    private string GetStringWithFallback(string primaryKey, string? fallbackKey, string defaultValue) {
+        if (_registry.TryGetEntry(primaryKey, out RegistryEntry? primaryEntry) && primaryEntry is not null) {
+            return primaryEntry.RawValue;
+        }
+        if (!string.IsNullOrEmpty(fallbackKey) && _registry.TryGetEntry(fallbackKey, out RegistryEntry? fallbackEntry) && fallbackEntry is not null) {
+            return fallbackEntry.RawValue;
+        }
+        return defaultValue;
+    }
+
     private BackgroundSettings ReadBackgroundSettings(
         string modeKey,
         string colorKey,
         string pathKey,
         string livePackKey,
         uint defaultColor,
-        string defaultPath
+        string defaultPath,
+        string? fallbackModeKey = null,
+        string? fallbackColorKey = null,
+        string? fallbackPathKey = null,
+        string? fallbackLivePackKey = null
     ) {
-        string modeRaw = _registry.GetString(modeKey, "Image");
+        string modeRaw = GetStringWithFallback(modeKey, fallbackModeKey, "Image");
         BackgroundMode mode;
         if (string.Equals(modeRaw, "SolidColor", StringComparison.OrdinalIgnoreCase)) {
             mode = BackgroundMode.SolidColor;
@@ -671,15 +718,15 @@ public sealed class AssetService : IAssetService {
             mode = BackgroundMode.Image;
         }
 
-        string colorRaw = _registry.GetString(colorKey, string.Empty);
+        string colorRaw = GetStringWithFallback(colorKey, fallbackColorKey, string.Empty);
         uint colorArgb = TryParseHexColor(colorRaw, out uint parsedArgb, out _) ? parsedArgb : defaultColor;
 
-        string wallpaperPath = _registry.GetString(pathKey, defaultPath);
+        string wallpaperPath = GetStringWithFallback(pathKey, fallbackPathKey, defaultPath);
         if (string.IsNullOrWhiteSpace(wallpaperPath)) {
             wallpaperPath = defaultPath;
         }
 
-        string livePackId = _registry.GetString(livePackKey, "procedural.aurora");
+        string livePackId = GetStringWithFallback(livePackKey, fallbackLivePackKey, "procedural.aurora");
         if (string.IsNullOrWhiteSpace(livePackId)) {
             livePackId = mode == BackgroundMode.DynamicTimeOfDay ? "procedural.solar" : "procedural.aurora";
         }

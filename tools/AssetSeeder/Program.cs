@@ -86,6 +86,14 @@ internal static class Program {
             path => RenderScaledPng(path, StartLogoSize, StartLogoSize)
         );
 
+        TryStageAsset(
+            builder,
+            stagedPaths,
+            Path.Combine(windowsDir, "System32", "diskmgmt.msc"),
+            @"Windows\System32\diskmgmt.msc",
+            File.ReadAllBytes
+        );
+
         string manifestContent = stagedPaths.Count == 0
             ? string.Empty
             : string.Join("\n", stagedPaths) + "\n";
@@ -138,6 +146,7 @@ internal static class Program {
         CopyLive(Path.Combine(windowsDir, "Web", "Screen", "img100.jpg"), @"Windows\Web\Screen\img100.png", path => RenderCoverPng(path, WallpaperWidth, WallpaperHeight));
         CopyLive(Path.Combine(windowsDir, "Cursors", "aero_arrow.cur"), @"Windows\Cursors\aero_arrow.png", path => RenderCursorPng(path, IconSize));
         CopyLive(Path.Combine(windowsDir, "System32", "@WLOGO_96x96.png"), @"Windows\System32\start_logo.png", path => RenderScaledPng(path, StartLogoSize, StartLogoSize));
+        CopyLive(Path.Combine(windowsDir, "System32", "diskmgmt.msc"), @"Windows\System32\diskmgmt.msc", File.ReadAllBytes);
 
         Console.WriteLine($"[AssetSeeder] Mirrored {stagedPaths.Count} live backup asset(s) to {liveAssetsDir}");
     }

@@ -105,6 +105,8 @@ public sealed class FileExplorerClient : IWindowClient {
     private readonly IFileSystemService _fileSystem;
     private readonly IExecutableDispatcher? _executableDispatcher;
     private readonly IKernelLog? _log;
+    private readonly IClipboardService? _clipboard;
+    private readonly IContextMenuService? _contextMenu;
     private readonly List<string> _backStack = new();
     private readonly List<string> _forwardStack = new();
     private readonly List<string> _sidebarDrives = new();
@@ -117,7 +119,7 @@ public sealed class FileExplorerClient : IWindowClient {
     private bool _controlsDirty = true;
 
     private string _currentPath = string.Empty;
-    private string _addressText = "This PC";
+    private readonly TextEditState _addressEdit = new(MaxAddressLength, initialText: "This PC");
     private bool _addressBarFocused;
     private ExplorerSortMode _sortMode = ExplorerSortMode.Name;
     private bool _isGridMode;
@@ -130,7 +132,7 @@ public sealed class FileExplorerClient : IWindowClient {
 
     private bool _hasPendingDriveSpaceScan;
     private PromptMode _promptMode = PromptMode.None;
-    private string _promptInput = string.Empty;
+    private readonly TextEditState _promptEdit = new(MaxPromptLength);
     private string _promptTargetPath = string.Empty;
     private string _promptTargetName = string.Empty;
     private bool _promptTargetIsDirectory;
@@ -152,12 +154,16 @@ public sealed class FileExplorerClient : IWindowClient {
         ISystemVolumeService volumes,
         IFileSystemService fileSystem,
         IExecutableDispatcher? executableDispatcher = null,
-        IKernelLog? log = null
+        IKernelLog? log = null,
+        IClipboardService? clipboard = null,
+        IContextMenuService? contextMenu = null
     ) {
         _volumes = volumes ?? throw new ArgumentNullException(nameof(volumes));
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         _executableDispatcher = executableDispatcher;
         _log = log;
+        _clipboard = clipboard;
+        _contextMenu = contextMenu;
     }
 
     /* :: :: Constructor :: END :: */
@@ -237,6 +243,11 @@ public sealed class FileExplorerClient : IWindowClient {
                 _addressBarFocused = false;
                 _host?.Invalidate();
             }
+        }
+
+        if (input.RightJustPressed && _contextMenu is not null && !_previewOpen && _clientBounds.Contains(input.MouseX, input.MouseY)) {
+            ShowExplorerContextMenu(input.MouseX, input.MouseY, nextHover);
+            return;
         }
 
         if (isFocused && input.Keys.Count > 0) {
@@ -592,6 +603,146 @@ public sealed class FileExplorerClient : IWindowClient {
     // //
     /* :: :: Data Loading & Sorting :: START :: */
 
+    public bool CopySelectedToClipboard(bool isCut) {
+        if (_clipboard is null || _currentPath.Length == 0 || _selectedIndex < 0 || _selectedIndex >= _items.Count) {
+            return false;
+        }
+
+        ExplorerEntry selected = _items[_selectedIndex];
+        if (selected.IsDrive || selected.IsDirectory) {
+            _statusText = "Copy/Cut currently supports files only.";
+            _host?.Invalidate();
+            return false;
+        }
+        if (isCut && (_volumes.IsDriveReadOnly(selected.FullPath) || ProtectedSystemPaths.IsProtectedSystemFile(selected.FullPath))) {
+            _statusText = ProtectedSystemPaths.IsProtectedSystemFile(selected.FullPath)
+                ? ProtectedSystemPaths.GetProtectionReason(selected.FullPath)
+                : "Cannot cut files from a read-only drive.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        bool ok = _clipboard.SetFiles(new[] { selected.FullPath }, isMove: isCut);
+        _statusText = ok
+            ? $"{(isCut ? "Cut" : "Copied")} '{selected.Name}' to encrypted clipboard."
+            : "Clipboard is locked or unavailable.";
+        _host?.Invalidate();
+        return ok;
+    }
+
+    public bool PasteFromClipboard() {
+        if (_clipboard is null || _currentPath.Length == 0) {
+            return false;
+        }
+        if (_volumes.IsDriveReadOnly(_currentPath)) {
+            _statusText = "Cannot paste onto a read-only drive.";
+            _host?.Invalidate();
+            return false;
+        }
+        if (!_clipboard.TryGetFiles(out ClipboardFileDrop? drop) || drop is null || drop.Paths.Length == 0) {
+            _statusText = "Clipboard does not contain files to paste.";
+            _host?.Invalidate();
+            return false;
+        }
+
+        int successCount = 0;
+        string lastErr = string.Empty;
+        string destDir = _currentPath.TrimEnd('\\');
+        for (int i = 0; i < drop.Paths.Length; i++) {
+            string src = drop.Paths[i];
+            if (!_fileSystem.FileExists(src)) {
+                lastErr = $"Source not found: {src}";
+                continue;
+            }
+            if (drop.IsMove && ProtectedSystemPaths.IsProtectedSystemFile(src)) {
+                lastErr = ProtectedSystemPaths.GetProtectionReason(src);
+                continue;
+            }
+            int lastSlash = src.LastIndexOf('\\');
+            string fileName = lastSlash >= 0 ? src.Substring(lastSlash + 1) : src;
+            string dest = destDir + "\\" + fileName;
+
+            if (string.Equals(src, dest, StringComparison.OrdinalIgnoreCase)) {
+                if (drop.IsMove) {
+                    continue;
+                }
+                int dot = fileName.LastIndexOf('.');
+                string stem = dot > 0 ? fileName.Substring(0, dot) : fileName;
+                string ext = dot > 0 ? fileName.Substring(dot) : string.Empty;
+                dest = destDir + "\\" + stem + " - Copy" + ext;
+            }
+
+            try {
+                if (drop.IsMove) {
+                    _fileSystem.MoveFile(src, dest, overwrite: false);
+                } else {
+                    _fileSystem.CopyFile(src, dest, overwrite: false);
+                }
+                successCount++;
+            } catch (System.IO.IOException ex) {
+                lastErr = ex.Message;
+            } catch (UnauthorizedAccessException ex) {
+                lastErr = ex.Message;
+            } catch (NotSupportedException ex) {
+                lastErr = ex.Message;
+            }
+        }
+
+        if (successCount > 0 && drop.IsMove) {
+            _clipboard.Clear();
+        }
+        if (successCount > 0) {
+            ReloadCurrentLocation();
+            _statusText = $"{(drop.IsMove ? "Moved" : "Pasted")} {successCount} file(s).";
+        } else {
+            _statusText = string.IsNullOrEmpty(lastErr) ? "Nothing pasted." : $"Paste failed: {lastErr}";
+        }
+        _host?.Invalidate();
+        return successCount > 0;
+    }
+
+    private void ShowExplorerContextMenu(int x, int y, int hoverControlIdx) {
+        if (_contextMenu is null) {
+            return;
+        }
+        if (hoverControlIdx >= 0 && hoverControlIdx < _controls.Count && _controls[hoverControlIdx].Kind == ActionKind.ItemTile) {
+            _selectedIndex = _controls[hoverControlIdx].Index;
+            _host?.Invalidate();
+            bool hasSelection = _selectedIndex >= 0 && _selectedIndex < _items.Count;
+            if (hasSelection) {
+                ExplorerEntry item = _items[_selectedIndex];
+                bool isWritable = _currentPath.Length > 0 && !_volumes.IsDriveReadOnly(_currentPath);
+                bool canMutate = isWritable && !item.IsDrive && !ProtectedSystemPaths.IsProtectedSystemFile(item.FullPath);
+                bool canPaste = isWritable && _clipboard is not null && _clipboard.TryGetFiles(out _);
+                _contextMenu.Show(x, y, new ContextMenuItem[] {
+                    new("open", "Open", "Enter", true, false, () => OpenItemAt(_selectedIndex)),
+                    new("sep1", string.Empty, string.Empty, false, true),
+                    new("cut", "Cut", "Ctrl+X", canMutate && !item.IsDirectory && _clipboard is not null, false, () => CopySelectedToClipboard(true)),
+                    new("copy", "Copy", "Ctrl+C", !item.IsDrive && !item.IsDirectory && _clipboard is not null, false, () => CopySelectedToClipboard(false)),
+                    new("paste", "Paste", "Ctrl+V", canPaste, false, () => PasteFromClipboard()),
+                    new("sep2", string.Empty, string.Empty, false, true),
+                    new("rename", "Rename", "F2", canMutate && !item.IsDirectory, false, BeginRenamePrompt),
+                    new("delete", "Delete", "Del", canMutate, false, BeginDeletePrompt),
+                });
+                return;
+            }
+        }
+
+        bool writableDir = _currentPath.Length > 0 && !_volumes.IsDriveReadOnly(_currentPath);
+        bool dirCanPaste = writableDir && _clipboard is not null && _clipboard.TryGetFiles(out _);
+        _contextMenu.Show(x, y, new ContextMenuItem[] {
+            new("paste", "Paste", "Ctrl+V", dirCanPaste, false, () => PasteFromClipboard()),
+            new("newdir", "New Folder", "", writableDir, false, BeginNewFolderPrompt),
+            new("sep", string.Empty, string.Empty, false, true),
+            new("refresh", "Refresh", "F5", true, false, () => ReloadCurrentLocation(forceRefresh: true)),
+            new("view", _isGridMode ? "Switch to List View" : "Switch to Grid View", "", true, false, () => {
+                _isGridMode = !_isGridMode;
+                _controlsDirty = true;
+                _host?.Invalidate();
+            }),
+        });
+    }
+
     private void NavigateInternal(string rawPath, bool recordHistory) {
         string normalized = NormalizePath(rawPath);
         if (normalized.Length > 0 && !_fileSystem.DirectoryExists(normalized)) {
@@ -606,7 +757,7 @@ public sealed class FileExplorerClient : IWindowClient {
         }
 
         _currentPath = normalized;
-        _addressText = _currentPath.Length == 0 ? "This PC" : _currentPath;
+        _addressEdit.SetText(_currentPath.Length == 0 ? "This PC" : _currentPath);
         _addressBarFocused = false;
         _previewOpen = false;
         _previewTitle = string.Empty;
@@ -791,6 +942,45 @@ public sealed class FileExplorerClient : IWindowClient {
     }
 
     private void InspectFile(ExplorerEntry entry) {
+        string ext = ExtractExtension(entry.Name);
+        if (ext.Equals(".msc", StringComparison.OrdinalIgnoreCase)) {
+            try {
+                string xml = _fileSystem.ReadAllText(entry.FullPath);
+                DiskManagementMscDocument doc = MscConsoleParser.ParseDiskManagementMsc(xml);
+                _previewOpen = true;
+                _previewTitle = $"{entry.Name} (MMC {doc.ConsoleVersion} Console)";
+                _previewScrollOffset = 0;
+                _previewLines.Clear();
+                _previewLines.Add($"MMC Console Version : {doc.ConsoleVersion}  ({doc.ProgramMode})");
+                _previewLines.Add($"ConsoleFileID       : {doc.ConsoleFileId}");
+                _previewLines.Add($"ScopePaneWidth      : {doc.ScopePaneWidth}px");
+                _previewLines.Add($"Snapin CLSIDs       : {doc.SnapinClsids.Length}");
+                for (int i = 0; i < doc.SnapinClsids.Length; i++) {
+                    _previewLines.Add($"  [{i}] {doc.SnapinClsids[i]}");
+                }
+                _previewLines.Add($"BinaryStorage Blobs : {doc.Blobs.Length}");
+                for (int i = 0; i < doc.Blobs.Length; i++) {
+                    MscBinaryBlobInfo b = doc.Blobs[i];
+                    _previewLines.Add($"  [{b.Index}] {b.Name} ({b.ByteLength} B) - {b.KindSummary}");
+                }
+                _previewLines.Add($"Disk List Columns   : [{string.Join(", ", doc.DiskListColumnWidths)}]");
+                _previewLines.Add($"Volume List Columns : [{string.Join(", ", doc.VolumeListColumnWidths)}]");
+                _previewLines.Add($"Legend Entries      : {doc.LegendEntries.Length}");
+                for (int i = 0; i < doc.LegendEntries.Length; i++) {
+                    DiskMgmtLegendEntry lg = doc.LegendEntries[i];
+                    _previewLines.Add($"  Type {lg.RegionTypeId,2}: {lg.Label,-20} COLORREF=0x{lg.Win32ColorRef:X8} ResId={lg.StringResId}");
+                }
+                _controlsDirty = true;
+                _statusText = $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})  |  MMC {doc.ConsoleVersion} ({doc.Blobs.Length} binary blobs)";
+                _host?.Invalidate();
+                return;
+            } catch (IOException ex) {
+                _log?.Warning("FileExplorer", $"Failed reading .msc '{entry.FullPath}': {ex.Message}");
+            } catch (UnauthorizedAccessException ex) {
+                _log?.Warning("FileExplorer", $"Access denied reading .msc '{entry.FullPath}': {ex.Message}");
+            }
+        }
+
         ExecutableProbeInfo? probe = null;
         if (_executableDispatcher is not null) {
             ExecutionDispatchResult dispatch = _executableDispatcher.Dispatch(entry.FullPath);
@@ -1056,11 +1246,7 @@ public sealed class FileExplorerClient : IWindowClient {
         }
 
         string label = _promptMode == PromptMode.NewFolder ? "New folder: " : "Rename to: ";
-        compositor.FillRect(rect, InputBgArgb);
-        compositor.DrawRectOutline(rect, AccentArgb, 1);
-        int pad = compositor.Scale(8);
-        int ty = rect.Y + Math.Max(0, (rect.Height - compositor.MeasureTextHeight(fontSize)) / 2);
-        compositor.DrawText(ClipText(compositor, $"{label}{_promptInput}_", fontSize, Math.Max(16, rect.Width - pad * 2)), rect.X + pad, ty, fontSize, TextPrimaryArgb);
+        DrawEditableTextBox(compositor, rect, label, _promptEdit, fontSize, isFocused: true);
     }
 
     private void RenderExplorerItem(
@@ -1180,12 +1366,71 @@ public sealed class FileExplorerClient : IWindowClient {
     }
 
     private void DrawAddressBar(ICompositor compositor, UiRect rect, int fontSize) {
+        DrawEditableTextBox(compositor, rect, string.Empty, _addressEdit, fontSize, _addressBarFocused);
+    }
+
+    private static void DrawEditableTextBox(
+        ICompositor compositor,
+        UiRect rect,
+        string prefix,
+        TextEditState edit,
+        int fontSize,
+        bool isFocused
+    ) {
         compositor.FillRect(rect, InputBgArgb);
-        compositor.DrawRectOutline(rect, _addressBarFocused ? AccentArgb : BorderArgb, 1);
+        compositor.DrawRectOutline(rect, isFocused ? AccentArgb : BorderArgb, 1);
         int pad = compositor.Scale(8);
-        int textY = rect.Y + Math.Max(0, (rect.Height - compositor.MeasureTextHeight(fontSize)) / 2);
-        string display = _addressBarFocused ? $"{_addressText}_" : _addressText;
-        compositor.DrawText(ClipText(compositor, display, fontSize, Math.Max(16, rect.Width - pad * 2)), rect.X + pad, textY, fontSize, TextPrimaryArgb);
+        int textH = compositor.MeasureTextHeight(fontSize);
+        int textY = rect.Y + Math.Max(0, (rect.Height - textH) / 2);
+        int maxW = Math.Max(16, rect.Width - pad * 2);
+
+        int prefixW = prefix.Length > 0 ? compositor.MeasureTextWidth(prefix, fontSize) : 0;
+        int valueX = rect.X + pad + prefixW;
+        int valueAvailW = Math.Max(8, maxW - prefixW);
+
+        string value = edit.Text;
+        int caretClamped = Math.Clamp(edit.CaretIndex, 0, value.Length);
+        int scrollOffset = 0;
+        if (value.Length > 0) {
+            while (scrollOffset < caretClamped
+                && compositor.MeasureTextWidth(value.Substring(scrollOffset, caretClamped - scrollOffset), fontSize) > valueAvailW) {
+                scrollOffset++;
+            }
+        }
+
+        string visibleValue = scrollOffset < value.Length ? value.Substring(scrollOffset) : string.Empty;
+        visibleValue = ClipText(compositor, visibleValue, fontSize, valueAvailW);
+
+        if (isFocused && edit.HasSelection && value.Length > 0) {
+            int selStart = Math.Clamp(edit.SelectionStart, 0, value.Length);
+            int selEnd = Math.Clamp(edit.SelectionStart + edit.SelectionLength, 0, value.Length);
+            int drawStart = Math.Max(selStart, scrollOffset);
+            int drawEnd = Math.Min(selEnd, scrollOffset + visibleValue.Length);
+            if (drawEnd > drawStart) {
+                int startRel = drawStart - scrollOffset;
+                int lenRel = drawEnd - drawStart;
+                int x1 = valueX + compositor.MeasureTextWidth(value.Substring(scrollOffset, startRel), fontSize);
+                int selW = Math.Max(2, compositor.MeasureTextWidth(value.Substring(drawStart, lenRel), fontSize));
+                int clampedSelW = Math.Min(selW, Math.Max(0, rect.Right - pad - x1));
+                if (clampedSelW > 0) {
+                    compositor.FillRect(new UiRect(x1, textY, clampedSelW, Math.Max(4, textH)), AccentArgb);
+                }
+            }
+        }
+
+        if (prefix.Length > 0) {
+            compositor.DrawText(prefix, rect.X + pad, textY, fontSize, TextSecondaryArgb);
+        }
+        if (visibleValue.Length > 0) {
+            compositor.DrawText(visibleValue, valueX, textY, fontSize, TextPrimaryArgb);
+        }
+
+        if (isFocused) {
+            int caretRel = Math.Clamp(caretClamped - scrollOffset, 0, visibleValue.Length);
+            int caretX = valueX + (caretRel > 0 ? compositor.MeasureTextWidth(value.Substring(scrollOffset, caretRel), fontSize) : 0);
+            caretX = Math.Clamp(caretX, rect.X + pad, rect.Right - pad);
+            compositor.FillRect(new UiRect(caretX, textY, 2, Math.Max(4, textH)), TextPrimaryArgb);
+        }
     }
 
     private static void DrawToolbarButton(
@@ -1476,11 +1721,11 @@ public sealed class FileExplorerClient : IWindowClient {
                 break;
             case ActionKind.AddressBox:
                 _addressBarFocused = true;
-                _addressText = _currentPath;
+                _addressEdit.SetText(_currentPath);
                 _host?.Invalidate();
                 break;
             case ActionKind.GoAddress:
-                NavigateTo(_addressText);
+                NavigateTo(_addressEdit.Text);
                 break;
             case ActionKind.CycleSort:
                 if (!_previewOpen) {
@@ -1584,11 +1829,11 @@ public sealed class FileExplorerClient : IWindowClient {
                     ConfirmPrompt();
                 } else if (key.Key == ConsoleKey.Escape) {
                     CancelPrompt();
-                } else if (key.Key == ConsoleKey.Backspace && _promptInput.Length > 0 && _promptMode != PromptMode.ConfirmDelete) {
-                    _promptInput = _promptInput.Substring(0, _promptInput.Length - 1);
-                    _host?.Invalidate();
-                } else if (key.KeyChar >= ' ' && key.KeyChar <= '~' && _promptInput.Length < MaxPromptLength && _promptMode != PromptMode.ConfirmDelete) {
-                    _promptInput += key.KeyChar;
+                } else if (_promptMode != PromptMode.ConfirmDelete && _promptEdit.HandleKey(
+                    key,
+                    pasteProvider: () => _clipboard is not null && _clipboard.TryGetText(out string p) ? p : null,
+                    copySink: text => _clipboard?.SetText(text),
+                    out bool _)) {
                     _host?.Invalidate();
                 }
                 continue;
@@ -1596,16 +1841,16 @@ public sealed class FileExplorerClient : IWindowClient {
 
             if (_addressBarFocused) {
                 if (key.Key == ConsoleKey.Enter) {
-                    NavigateTo(_addressText);
+                    NavigateTo(_addressEdit.Text);
                 } else if (key.Key == ConsoleKey.Escape) {
                     _addressBarFocused = false;
-                    _addressText = _currentPath.Length == 0 ? "This PC" : _currentPath;
+                    _addressEdit.SetText(_currentPath.Length == 0 ? "This PC" : _currentPath);
                     _host?.Invalidate();
-                } else if (key.Key == ConsoleKey.Backspace && _addressText.Length > 0) {
-                    _addressText = _addressText.Substring(0, _addressText.Length - 1);
-                    _host?.Invalidate();
-                } else if (key.KeyChar >= ' ' && key.KeyChar <= '~' && _addressText.Length < MaxAddressLength) {
-                    _addressText += key.KeyChar;
+                } else if (_addressEdit.HandleKey(
+                    key,
+                    pasteProvider: () => _clipboard is not null && _clipboard.TryGetText(out string p) ? p : null,
+                    copySink: text => _clipboard?.SetText(text),
+                    out bool _)) {
                     _host?.Invalidate();
                 }
                 continue;
@@ -1626,7 +1871,24 @@ public sealed class FileExplorerClient : IWindowClient {
                 continue;
             }
 
-            if (key.Key == ConsoleKey.Backspace) {
+            if (key.Control && !key.Alt && !key.IsWinKey) {
+                if (key.Key == ConsoleKey.C) {
+                    CopySelectedToClipboard(isCut: false);
+                    continue;
+                }
+                if (key.Key == ConsoleKey.X) {
+                    CopySelectedToClipboard(isCut: true);
+                    continue;
+                }
+                if (key.Key == ConsoleKey.V) {
+                    PasteFromClipboard();
+                    continue;
+                }
+            }
+
+            if (key.Key == ConsoleKey.F5) {
+                ReloadCurrentLocation(forceRefresh: true);
+            } else if (key.Key == ConsoleKey.Backspace) {
                 NavigateUp();
             } else if (key.Key == ConsoleKey.Enter && _selectedIndex >= 0) {
                 OpenItemAt(_selectedIndex);
@@ -1651,7 +1913,7 @@ public sealed class FileExplorerClient : IWindowClient {
             return;
         }
         _promptMode = PromptMode.NewFolder;
-        _promptInput = string.Empty;
+        _promptEdit.Clear();
         _promptTargetPath = string.Empty;
         _promptTargetName = string.Empty;
         _promptTargetIsDirectory = false;
@@ -1681,7 +1943,7 @@ public sealed class FileExplorerClient : IWindowClient {
         }
 
         _promptMode = PromptMode.RenameFile;
-        _promptInput = selected.Name;
+        _promptEdit.SetText(selected.Name);
         _promptTargetPath = selected.FullPath;
         _promptTargetName = selected.Name;
         _promptTargetIsDirectory = false;
@@ -1709,7 +1971,7 @@ public sealed class FileExplorerClient : IWindowClient {
         }
 
         _promptMode = PromptMode.ConfirmDelete;
-        _promptInput = string.Empty;
+        _promptEdit.Clear();
         _promptTargetPath = selected.FullPath;
         _promptTargetName = selected.Name;
         _promptTargetIsDirectory = selected.IsDirectory;
@@ -1720,10 +1982,10 @@ public sealed class FileExplorerClient : IWindowClient {
     private void ConfirmPrompt() {
         switch (_promptMode) {
             case PromptMode.NewFolder:
-                CreateFolder(_promptInput);
+                CreateFolder(_promptEdit.Text);
                 break;
             case PromptMode.RenameFile:
-                RenameSelectedFile(_promptInput);
+                RenameSelectedFile(_promptEdit.Text);
                 break;
             case PromptMode.ConfirmDelete:
                 DeleteSelectedItem();
@@ -1736,7 +1998,7 @@ public sealed class FileExplorerClient : IWindowClient {
             return;
         }
         _promptMode = PromptMode.None;
-        _promptInput = string.Empty;
+        _promptEdit.Clear();
         _promptTargetPath = string.Empty;
         _promptTargetName = string.Empty;
         _promptTargetIsDirectory = false;
@@ -1795,6 +2057,7 @@ public sealed class FileExplorerClient : IWindowClient {
             || ext.Equals(".log", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".json", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".xml", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".msc", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".ini", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".cfg", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".conf", StringComparison.OrdinalIgnoreCase)

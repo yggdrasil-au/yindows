@@ -228,6 +228,345 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
         return results.ToArray();
     }
 
+    public DiskDetailInfo[] GetDetailedDiskInventory() {
+        IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
+        List<DiskDetailInfo> result = new(devices.Count);
+
+        for (int diskIndex = 0; diskIndex < devices.Count; diskIndex++) {
+            IBlockDevice disk = devices[diskIndex];
+            string devName = string.IsNullOrWhiteSpace(disk.Name) ? $"Disk {diskIndex}" : disk.Name;
+            uint blockSize = (uint)disk.BlockSize;
+            ulong blockCount = disk.BlockCount;
+            ulong totalBytes = blockCount * blockSize;
+            bool isOptical = blockSize == 2048 || devName.StartsWith("cdrom", StringComparison.OrdinalIgnoreCase);
+            bool isRemovable = isOptical || YVolumeManager.IsRemovableDevice(disk);
+            string mediaType = isOptical ? "Optical" : (isRemovable ? "Removable" : "Basic");
+            string tableType = isOptical
+                ? "ISO9660"
+                : blockSize == 512 && Gpt.IsGpt(disk)
+                    ? "GPT"
+                    : blockSize == 512 && Mbr.IsMbr(disk)
+                        ? "MBR"
+                        : "RAW";
+
+            IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(disk);
+            List<PartitionDetailInfo> detailParts = new(partitions.Count + 1);
+            ulong allocatedBytes = 0;
+            bool hasInstall = false;
+            bool diskReadOnly = isOptical;
+
+            // Sort by StartSector so graphical unallocated gaps match physical disk layout.
+            List<Partition> sortedParts = new(partitions.Count);
+            for (int i = 0; i < partitions.Count; i++) {
+                sortedParts.Add(partitions[i]);
+            }
+            sortedParts.Sort((a, b) => a.StartSector.CompareTo(b.StartSector));
+
+            ulong cursorSector = blockSize == 512 ? 2048UL : 0UL;
+            for (int p = 0; p < sortedParts.Count; p++) {
+                Partition part = sortedParts[p];
+                ulong partBytes = part.BlockCount * blockSize;
+                allocatedBytes += partBytes;
+
+                if (!isOptical && part.StartSector > cursorSector && (part.StartSector - cursorSector) * blockSize >= 1024UL * 1024UL) {
+                    ulong gapSectors = part.StartSector - cursorSector;
+                    detailParts.Add(new PartitionDetailInfo(
+                        PartitionIndex: -1,
+                        Name: "Unallocated",
+                        Role: "Unallocated",
+                        FileSystem: string.Empty,
+                        DriveLetter: null,
+                        VolumeLabel: string.Empty,
+                        Status: "Unallocated",
+                        StartSector: cursorSector,
+                        SectorCount: gapSectors,
+                        TotalBytes: gapSectors * blockSize,
+                        FreeBytes: gapSectors * blockSize,
+                        IsReadOnly: false,
+                        IsBootable: false,
+                        IsSystem: false,
+                        IsUnallocated: true,
+                        RegionTypeId: 0
+                    ));
+                }
+
+                string? mountPoint = YVolumeManager.GetMountPointForPartition(part);
+                string? driveLetter = null;
+                bool isReadOnly = isOptical;
+                ulong freeBytes = 0;
+                string fsLabel = isOptical ? "CDFS" : "RAW";
+                string volLabel = string.Empty;
+                string status = "Healthy";
+                string role = "Primary";
+                bool isSystem = false;
+                bool isBootable = false;
+                int regionTypeId = 1; // Primary partition (Blob[6] navy #000080)
+
+                if (DiskFormatter.IsEfiSystemPartition(part)) {
+                    role = "EFI System";
+                    fsLabel = "FAT32";
+                    status = "Healthy (EFI System Partition)";
+                    isSystem = true;
+                    isBootable = true;
+                    regionTypeId = 4; // Logical / blue highlight to distinguish system partition
+                } else if (DiskFormatter.IsBiosBootPartition(part)) {
+                    role = "BIOS Boot";
+                    fsLabel = "RAW";
+                    status = "Healthy (BIOS Boot)";
+                    isSystem = true;
+                    isBootable = true;
+                    regionTypeId = 2;
+                } else if (YVolumeManager.IsMetadataPartition(part)) {
+                    role = "Yggdrasil Meta";
+                    fsLabel = "YVMETA";
+                    status = "Healthy (Metadata Partition)";
+                    isSystem = true;
+                    regionTypeId = 22; // Purple
+                } else if (!string.IsNullOrEmpty(mountPoint)) {
+                    string rawLetter = YVolumeManager.GetDriveLetterForMount(mountPoint);
+                    if (rawLetter.Length > 0) {
+                        driveLetter = rawLetter;
+                        string root = $"{rawLetter}:\\";
+                        isReadOnly = isOptical || _volumes.IsDriveReadOnly(root);
+                        if (isReadOnly) {
+                            diskReadOnly = diskReadOnly || isOptical;
+                        }
+                        if (_volumes.TryGetCachedDriveSpace(root, out ulong cachedTotal, out ulong cachedFree, out _)) {
+                            freeBytes = cachedFree;
+                            if (cachedTotal > 0) {
+                                partBytes = cachedTotal;
+                            }
+                        }
+                        fsLabel = isOptical ? "CDFS" : "FAT32";
+                        if (_fileSystem.FileExists(root + @"Yindows\install.meta")
+                            || _fileSystem.FileExists(root + @"Yindows\Config\system.reg.a")) {
+                            hasInstall = true;
+                            isBootable = true;
+                            volLabel = "Yindows";
+                            status = isReadOnly ? "Healthy (Live Media)" : "Healthy (Boot, Primary)";
+                        } else if (isReadOnly) {
+                            volLabel = "Live ISO";
+                            status = "Healthy (Read-Only)";
+                        } else {
+                            volLabel = "Local Disk";
+                            status = "Healthy (Primary Partition)";
+                        }
+                    } else {
+                        fsLabel = isOptical ? "CDFS" : "FAT32";
+                        status = "Healthy (Unmounted)";
+                    }
+                } else {
+                    status = "Healthy (Unmounted)";
+                    regionTypeId = 21;
+                }
+
+                // Original index within StorageManager.GetPartitions(disk) for actions.
+                int originalIndex = -1;
+                for (int oi = 0; oi < partitions.Count; oi++) {
+                    if (ReferenceEquals(partitions[oi], part)) {
+                        originalIndex = oi;
+                        break;
+                    }
+                }
+
+                detailParts.Add(new PartitionDetailInfo(
+                    PartitionIndex: originalIndex,
+                    Name: string.IsNullOrWhiteSpace(part.Name) ? $"{devName}p{Math.Max(0, originalIndex)}" : part.Name,
+                    Role: role,
+                    FileSystem: fsLabel,
+                    DriveLetter: driveLetter,
+                    VolumeLabel: volLabel,
+                    Status: status,
+                    StartSector: part.StartSector,
+                    SectorCount: part.BlockCount,
+                    TotalBytes: partBytes,
+                    FreeBytes: freeBytes,
+                    IsReadOnly: isReadOnly,
+                    IsBootable: isBootable,
+                    IsSystem: isSystem,
+                    IsUnallocated: false,
+                    RegionTypeId: regionTypeId
+                ));
+
+                ulong endSector = part.StartSector + part.BlockCount;
+                if (endSector > cursorSector) {
+                    cursorSector = endSector;
+                }
+            }
+
+            if (!isOptical && blockCount > cursorSector && (blockCount - cursorSector) * blockSize >= 1024UL * 1024UL) {
+                ulong tailSectors = blockCount - cursorSector;
+                detailParts.Add(new PartitionDetailInfo(
+                    PartitionIndex: -1,
+                    Name: "Unallocated",
+                    Role: "Unallocated",
+                    FileSystem: string.Empty,
+                    DriveLetter: null,
+                    VolumeLabel: string.Empty,
+                    Status: "Unallocated",
+                    StartSector: cursorSector,
+                    SectorCount: tailSectors,
+                    TotalBytes: tailSectors * blockSize,
+                    FreeBytes: tailSectors * blockSize,
+                    IsReadOnly: false,
+                    IsBootable: false,
+                    IsSystem: false,
+                    IsUnallocated: true,
+                    RegionTypeId: 0
+                ));
+            } else if (sortedParts.Count == 0 && totalBytes > 0) {
+                detailParts.Add(new PartitionDetailInfo(
+                    PartitionIndex: -1,
+                    Name: "Unallocated",
+                    Role: "Unallocated",
+                    FileSystem: string.Empty,
+                    DriveLetter: null,
+                    VolumeLabel: string.Empty,
+                    Status: "Not Initialized",
+                    StartSector: 0,
+                    SectorCount: blockCount,
+                    TotalBytes: totalBytes,
+                    FreeBytes: totalBytes,
+                    IsReadOnly: isOptical,
+                    IsBootable: false,
+                    IsSystem: false,
+                    IsUnallocated: true,
+                    RegionTypeId: 0
+                ));
+            }
+
+            ulong unallocatedBytes = totalBytes >= allocatedBytes ? totalBytes - allocatedBytes : 0;
+            result.Add(new DiskDetailInfo(
+                DiskIndex: diskIndex,
+                DeviceName: devName,
+                MediaType: mediaType,
+                PartitionTable: tableType,
+                Status: isOptical ? "Online (Read-Only)" : "Online",
+                BlockSize: blockSize,
+                BlockCount: blockCount,
+                TotalBytes: totalBytes,
+                AllocatedBytes: allocatedBytes,
+                UnallocatedBytes: unallocatedBytes,
+                IsRemovable: isRemovable,
+                IsReadOnly: diskReadOnly,
+                IsOnline: true,
+                HasYindowsInstall: hasInstall,
+                Partitions: detailParts.ToArray()
+            ));
+        }
+
+        return result.ToArray();
+    }
+
+    public bool TryAssignDriveLetter(int diskIndex, int partitionIndex, string newDriveLetter, out string message) {
+        if (!YVolumeManager.TryNormalizeDriveName(newDriveLetter, out string normalized)) {
+            message = "Drive letter must be 1-2 ASCII letters (e.g. E or G).";
+            return false;
+        }
+
+        IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
+        if (diskIndex < 0 || diskIndex >= devices.Count) {
+            message = $"Disk {diskIndex} does not exist.";
+            return false;
+        }
+
+        IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(devices[diskIndex]);
+        if (partitionIndex < 0 || partitionIndex >= partitions.Count) {
+            message = $"Partition {partitionIndex} on Disk {diskIndex} does not exist.";
+            return false;
+        }
+
+        Partition part = partitions[partitionIndex];
+        if (DiskFormatter.IsEfiSystemPartition(part)
+            || DiskFormatter.IsBiosBootPartition(part)
+            || YVolumeManager.IsMetadataPartition(part)) {
+            message = "Protected system/metadata partitions cannot be assigned a drive letter.";
+            return false;
+        }
+
+        string? mountPoint = YVolumeManager.GetMountPointForPartition(part);
+        if (string.IsNullOrEmpty(mountPoint)) {
+            int volNum = YVolumeManager.GetNextMountNumber();
+            string newMount = $"/Device/HarddiskVolume{volNum}";
+            if (!YVolumeManager.MountVolume(part, newMount, normalized)) {
+                message = $"Failed to mount partition {diskIndex}:{partitionIndex} as {normalized}:\\.";
+                return false;
+            }
+            message = $"Mounted and assigned {normalized}:\\ to Disk {diskIndex} partition {partitionIndex}.";
+            _log?.Info(LogSource, message);
+            return true;
+        }
+
+        YVolumeManager.AssignDriveLetter(normalized, mountPoint);
+        SystemVolumeService.InvalidateDriveSpaceCache($"{normalized}:\\");
+        message = $"Assigned drive letter {normalized}:\\ to Disk {diskIndex} partition {partitionIndex}.";
+        _log?.Info(LogSource, message);
+        return true;
+    }
+
+    public bool TryFormatPartition(int diskIndex, int partitionIndex, string fileSystem, out string message) {
+        IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
+        if (diskIndex < 0 || diskIndex >= devices.Count) {
+            message = $"Disk {diskIndex} does not exist.";
+            return false;
+        }
+
+        IBlockDevice disk = devices[diskIndex];
+        if (disk.BlockSize == 2048 || disk.Name.StartsWith("cdrom", StringComparison.OrdinalIgnoreCase)) {
+            message = "Optical/read-only media cannot be formatted.";
+            return false;
+        }
+
+        IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(disk);
+        if (partitionIndex < 0 || partitionIndex >= partitions.Count) {
+            message = $"Partition {partitionIndex} on Disk {diskIndex} does not exist.";
+            return false;
+        }
+
+        Partition part = partitions[partitionIndex];
+        if (DiskFormatter.IsEfiSystemPartition(part)
+            || DiskFormatter.IsBiosBootPartition(part)
+            || YVolumeManager.IsMetadataPartition(part)) {
+            message = "Refusing to format a protected system/EFI/metadata partition.";
+            return false;
+        }
+
+        string? mountPoint = YVolumeManager.GetMountPointForPartition(part);
+        string existingLetter = string.IsNullOrEmpty(mountPoint) ? string.Empty : YVolumeManager.GetDriveLetterForMount(mountPoint);
+        if (existingLetter.Length > 0 && _volumes.IsDriveReadOnly($"{existingLetter}:\\")) {
+            message = $"Volume {existingLetter}:\\ is read-only and cannot be formatted.";
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(mountPoint)) {
+            VfsManager.TryUnmount(mountPoint);
+        }
+
+        string fs = string.IsNullOrWhiteSpace(fileSystem) ? DiskFormatter.FatFilesystemName : fileSystem.Trim();
+        if (!DiskFormatter.TryFormatNewVolume(part, fs)) {
+            message = $"Formatting Disk {diskIndex} partition {partitionIndex} as {fs} failed.";
+            _log?.Warning(LogSource, message);
+            return false;
+        }
+
+        YVolumeManager.RefreshMetadataAfterFormat(part);
+        string assignLetter = existingLetter.Length > 0 ? existingLetter : YVolumeManager.GetNextAvailableDriveLetter();
+        string targetMount = !string.IsNullOrEmpty(mountPoint) ? mountPoint : $"/Device/HarddiskVolume{YVolumeManager.GetNextMountNumber()}";
+        if (assignLetter.Length > 0 && YVolumeManager.MountVolume(part, targetMount, assignLetter)) {
+            SystemVolumeService.InvalidateDriveSpaceCache($"{assignLetter}:\\");
+            message = $"Formatted Disk {diskIndex} partition {partitionIndex} as {fs} and mounted as {assignLetter}:\\.";
+        } else {
+            message = $"Formatted Disk {diskIndex} partition {partitionIndex} as {fs}.";
+        }
+        _log?.Info(LogSource, message);
+        return true;
+    }
+
+    public void RescanDisks() {
+        _log?.Info(LogSource, "Rescanning disk inventory and invalidating space cache.");
+        SystemVolumeService.InvalidateDriveSpaceCache();
+    }
+
     public PersistedDriveMapping[] GetPersistedDriveMappings() => YVolumeManager.GetPersistedDriveMappings();
 
     public bool RemovePersistedDriveMapping(string letterOrKey, out string message) =>

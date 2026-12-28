@@ -11,18 +11,34 @@ public sealed class InputRouter : IInputService {
 
     private const int MaxKeyReadsPerFrame = 256;
     private const int MaxDrainIterations = 2048;
+    private const double WinChordWindowMs = 650.0;
 
     /* :: :: Constants :: END :: */
     // //
     /* :: :: Fields :: START :: */
 
     private readonly List<UiKeyPress> _frameKeys = new();
+    private readonly IKeyDebugLogService? _keyDebugLog;
+    private readonly Func<DateTime> _utcNowProvider;
     private int _screenWidth = 1920;
     private int _screenHeight = 1080;
     private bool _wasLeftPressed;
     private bool _wasRightPressed;
+    private bool _isWinHeld;
+    private bool _isLeftWinDown;
+    private bool _isRightWinDown;
+    private DateTime _winPressUtc = DateTime.MinValue;
 
     /* :: :: Fields :: END :: */
+    // //
+    /* :: :: Constructors :: START :: */
+
+    public InputRouter(IKeyDebugLogService? keyDebugLog = null, Func<DateTime>? utcNowProvider = null) {
+        _keyDebugLog = keyDebugLog;
+        _utcNowProvider = utcNowProvider ?? (() => DateTime.UtcNow);
+    }
+
+    /* :: :: Constructors :: END :: */
     // //
     /* :: :: Public Methods :: START :: */
 
@@ -34,30 +50,111 @@ public sealed class InputRouter : IInputService {
 
     public UiInputSnapshot Poll() {
         _frameKeys.Clear();
+        DateTime nowUtc = _utcNowProvider();
+
+        // Guard against stuck Win state when Cosmos/host omits a Break scan code.
+        if (_isWinHeld && _winPressUtc != DateTime.MinValue && (nowUtc - _winPressUtc).TotalMilliseconds > WinChordWindowMs) {
+            _isWinHeld = false;
+            _isLeftWinDown = false;
+            _isRightWinDown = false;
+        }
 
         int reads = 0;
         while (reads < MaxKeyReadsPerFrame && KeyboardManager.TryReadKey(out KeyEvent? keyEvent)) {
             reads++;
-            if (keyEvent is null || keyEvent.Type == KeyEvent.KeyEventType.Break) {
+            if (keyEvent is null) {
                 continue;
             }
 
-            bool shift = (keyEvent.Modifiers & ConsoleModifiers.Shift) != 0 || KeyboardManager.ShiftPressed;
-            bool control = (keyEvent.Modifiers & ConsoleModifiers.Control) != 0 || KeyboardManager.ControlPressed;
-            bool alt = (keyEvent.Modifiers & ConsoleModifiers.Alt) != 0 || KeyboardManager.AltPressed;
-            bool isWinKey = keyEvent.Key == Key.LWin || keyEvent.Key == Key.RWin;
+            bool isRelease = keyEvent.Type == KeyEvent.KeyEventType.Break;
+            bool isShift = (keyEvent.Modifiers & ConsoleModifiers.Shift) != 0 || KeyboardManager.ShiftPressed;
+            bool isControl = (keyEvent.Modifiers & ConsoleModifiers.Control) != 0 || KeyboardManager.ControlPressed;
+            bool isAlt = (keyEvent.Modifiers & ConsoleModifiers.Alt) != 0 || KeyboardManager.AltPressed;
+            ConsoleKey mappedKey = MapConsoleKey(keyEvent.Key);
+            string keyName = MapKeyName(keyEvent.Key);
+
+            bool isWinPhysical = keyEvent.Key == Key.LWin || keyEvent.Key == Key.RWin;
+            if (isWinPhysical) {
+                if (isRelease) {
+                    if (keyEvent.Key == Key.LWin) {
+                        _isLeftWinDown = false;
+                    } else {
+                        _isRightWinDown = false;
+                    }
+                    _isWinHeld = _isLeftWinDown || _isRightWinDown;
+                    _keyDebugLog?.RecordKeyEvent(keyName, mappedKey, '\0', true, isShift, isControl, isAlt, true);
+                } else {
+                    bool alreadyDown = _isWinHeld && _winPressUtc != DateTime.MinValue && (nowUtc - _winPressUtc).TotalMilliseconds <= WinChordWindowMs;
+                    if (keyEvent.Key == Key.LWin) {
+                        _isLeftWinDown = true;
+                    } else {
+                        _isRightWinDown = true;
+                    }
+                    _isWinHeld = true;
+                    _winPressUtc = nowUtc;
+                    _keyDebugLog?.RecordKeyEvent(keyName, mappedKey, '\0', false, isShift, isControl, isAlt, true);
+
+                    // Emit bare Win immediately on first Make so Start Menu always responds even
+                    // if the hypervisor or Cosmos does not deliver a Break scan code.
+                    if (!alreadyDown) {
+                        _frameKeys.Add(new UiKeyPress(mappedKey, '\0', isShift, isControl, isAlt, true));
+                    }
+                }
+                continue;
+            }
+
+            if (isRelease) {
+                _keyDebugLog?.RecordKeyEvent(keyName, mappedKey, keyEvent.KeyChar, true, isShift, isControl, isAlt, _isWinHeld);
+                continue;
+            }
+
+            // If Ctrl or Alt is held, do not let a lingering Win window hijack Ctrl/Alt shortcuts.
+            if (_isWinHeld && (isControl || isAlt)) {
+                _isWinHeld = false;
+                _isLeftWinDown = false;
+                _isRightWinDown = false;
+            }
+
+            bool isWinChord = false;
+            if (_isWinHeld) {
+                if (_winPressUtc != DateTime.MinValue && (nowUtc - _winPressUtc).TotalMilliseconds <= WinChordWindowMs) {
+                    isWinChord = true;
+                } else {
+                    _isWinHeld = false;
+                    _isLeftWinDown = false;
+                    _isRightWinDown = false;
+                }
+            }
+
+            _keyDebugLog?.RecordKeyEvent(keyName, mappedKey, keyEvent.KeyChar, false, isShift, isControl, isAlt, isWinChord);
+
+            // Pure modifier keys are logged above for live keyboard visualization,
+            // but should not enter the text/shortcut key stream.
+            if (IsPureModifier(keyEvent.Key)) {
+                continue;
+            }
 
             _frameKeys.Add(
                 new UiKeyPress(
-                    MapConsoleKey(keyEvent.Key),
+                    mappedKey,
                     keyEvent.KeyChar,
-                    shift,
-                    control,
-                    alt,
-                    isWinKey
+                    isShift,
+                    isControl,
+                    isAlt,
+                    isWinChord
                 )
             );
         }
+
+        _keyDebugLog?.UpdateLiveModifiers(
+            KeyboardManager.ShiftPressed,
+            KeyboardManager.ControlPressed,
+            KeyboardManager.AltPressed,
+            _isWinHeld,
+            KeyboardManager.CapsLock,
+            KeyboardManager.NumLock,
+            KeyboardManager.ScrollLock
+        );
 
         int mouseX = Math.Clamp(MouseManager.X, 0, _screenWidth - 1);
         int mouseY = Math.Clamp(MouseManager.Y, 0, _screenHeight - 1);
@@ -65,11 +162,13 @@ public sealed class InputRouter : IInputService {
         bool rightPressed = MouseManager.RightButton;
         bool leftJustPressed = leftPressed && !_wasLeftPressed;
         bool rightJustPressed = rightPressed && !_wasRightPressed;
-        int scrollDelta = MouseManager.ScrollDelta;
-
-        if (scrollDelta != 0) {
+        // Cosmos PS/2 MouseManager.ScrollDelta reports +1 for wheel down and -1 for wheel up.
+        // Negate here to normalize UiInputSnapshot.ScrollDelta to Windows convention (+ = up, - = down).
+        int rawScrollDelta = MouseManager.ScrollDelta;
+        if (rawScrollDelta != 0) {
             MouseManager.ResetScrollDelta();
         }
+        int scrollDelta = -rawScrollDelta;
 
         _wasLeftPressed = leftPressed;
         _wasRightPressed = rightPressed;
@@ -99,12 +198,100 @@ public sealed class InputRouter : IInputService {
         MouseManager.ResetScrollDelta();
         _wasLeftPressed = MouseManager.LeftButton;
         _wasRightPressed = MouseManager.RightButton;
+        _isWinHeld = false;
+        _isLeftWinDown = false;
+        _isRightWinDown = false;
+        _winPressUtc = DateTime.MinValue;
         _frameKeys.Clear();
     }
 
     /* :: :: Public Methods :: END :: */
     // //
     /* :: :: Key Mapping :: START :: */
+
+    private static bool IsPureModifier(Key key) {
+        return key == Key.LShift
+            || key == Key.RShift
+            || key == Key.LCtrl
+            || key == Key.RCtrl
+            || key == Key.LAlt
+            || key == Key.RAlt
+            || key == Key.AltGr
+            || key == Key.LWin
+            || key == Key.RWin;
+    }
+
+    private static string MapKeyName(Key key) {
+        return key switch {
+            Key.NoName => "Unknown",
+            Key.Escape => "Esc",
+            Key.PrintScreen => "PrtSc",
+            Key.ScrollLock => "ScrLk",
+            Key.PauseBreak => "Pause",
+            Key.Backquote => "`",
+            Key.D0 => "0",
+            Key.D1 => "1",
+            Key.D2 => "2",
+            Key.D3 => "3",
+            Key.D4 => "4",
+            Key.D5 => "5",
+            Key.D6 => "6",
+            Key.D7 => "7",
+            Key.D8 => "8",
+            Key.D9 => "9",
+            Key.Minus => "-",
+            Key.Equal => "=",
+            Key.Backslash => "\\",
+            Key.Backspace => "Backspace",
+            Key.Spacebar => "Space",
+            Key.LBracket => "[",
+            Key.RBracket => "]",
+            Key.Semicolon => ";",
+            Key.Apostrophe => "'",
+            Key.Comma => ",",
+            Key.Period => ".",
+            Key.Slash => "/",
+            Key.CapsLock => "CapsLock",
+            Key.LShift => "LShift",
+            Key.RShift => "RShift",
+            Key.LCtrl => "LCtrl",
+            Key.RCtrl => "RCtrl",
+            Key.LAlt => "LAlt",
+            Key.RAlt => "RAlt",
+            Key.AltGr => "AltGr",
+            Key.LWin => "LWin",
+            Key.RWin => "RWin",
+            Key.Menu => "Menu",
+            Key.Insert => "Ins",
+            Key.Home => "Home",
+            Key.PageUp => "PgUp",
+            Key.Delete => "Del",
+            Key.End => "End",
+            Key.PageDown => "PgDn",
+            Key.UpArrow => "Up",
+            Key.DownArrow => "Down",
+            Key.LeftArrow => "Left",
+            Key.RightArrow => "Right",
+            Key.NumLock => "NumLock",
+            Key.NumDivide => "Num/",
+            Key.NumMultiply => "Num*",
+            Key.NumMinus => "Num-",
+            Key.NumPlus => "Num+",
+            Key.NumPeriod => "Num.",
+            Key.NumEnter => "NumEnter",
+            Key.Num0 => "Num0",
+            Key.Num1 => "Num1",
+            Key.Num2 => "Num2",
+            Key.Num3 => "Num3",
+            Key.Num4 => "Num4",
+            Key.Num5 => "Num5",
+            Key.Num6 => "Num6",
+            Key.Num7 => "Num7",
+            Key.Num8 => "Num8",
+            Key.Num9 => "Num9",
+            _ => key.ToString(),
+        };
+    }
 
     private static ConsoleKey MapConsoleKey(Key key) {
         return key switch {
@@ -122,6 +309,7 @@ public sealed class InputRouter : IInputService {
             Key.F11 => ConsoleKey.F11,
             Key.F12 => ConsoleKey.F12,
             Key.PrintScreen => ConsoleKey.PrintScreen,
+            Key.PauseBreak => ConsoleKey.Pause,
             Key.D0 => ConsoleKey.D0,
             Key.D1 => ConsoleKey.D1,
             Key.D2 => ConsoleKey.D2,
@@ -165,6 +353,7 @@ public sealed class InputRouter : IInputService {
             Key.Z => ConsoleKey.Z,
             Key.LWin => ConsoleKey.LeftWindows,
             Key.RWin => ConsoleKey.RightWindows,
+            Key.Menu => ConsoleKey.Applications,
             Key.Insert => ConsoleKey.Insert,
             Key.Home => ConsoleKey.Home,
             Key.PageUp => ConsoleKey.PageUp,

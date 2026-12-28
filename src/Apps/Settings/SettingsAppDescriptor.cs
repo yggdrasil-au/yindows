@@ -15,6 +15,9 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
     private readonly IAccountService _accounts;
     private readonly ISessionManager _sessionManager;
     private readonly IKernelLog? _log;
+    private readonly IUserVaultService? _vault;
+    private readonly IClipboardService? _clipboard;
+    private readonly IContextMenuService? _contextMenu;
 
     public SettingsAppDescriptor(
         IDisplayModeController displayMode,
@@ -23,7 +26,10 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
         ITimeService time,
         IAccountService accounts,
         ISessionManager sessionManager,
-        IKernelLog? log = null
+        IKernelLog? log = null,
+        IUserVaultService? vault = null,
+        IClipboardService? clipboard = null,
+        IContextMenuService? contextMenu = null
     ) {
         _displayMode = displayMode ?? throw new ArgumentNullException(nameof(displayMode));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -32,6 +38,9 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
         _accounts = accounts ?? throw new ArgumentNullException(nameof(accounts));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _log = log;
+        _vault = vault;
+        _clipboard = clipboard;
+        _contextMenu = contextMenu;
     }
 
     public string AppId => "yggdrasil.settings";
@@ -51,7 +60,10 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
             _time,
             _accounts,
             _sessionManager,
-            _log
+            _log,
+            _vault,
+            _clipboard,
+            _contextMenu
         );
     }
 }
