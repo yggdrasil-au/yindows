@@ -56,6 +56,8 @@ public sealed class TerminalClient : IWindowClient {
     private int _hoveredControlIndex = -1;
 
     private readonly TextEditState _inputEdit = new(MaxInputLength);
+    private string? _initialCommand;
+    private readonly string? _initialTitle;
     private int _scrollOffsetFromTop;
     private bool _pinnedToBottom = true;
     private int _visibleLines = 18;
@@ -68,13 +70,18 @@ public sealed class TerminalClient : IWindowClient {
         IPowerShellEngine engine,
         IKernelLog log,
         IClipboardService? clipboard = null,
-        IContextMenuService? contextMenu = null
+        IContextMenuService? contextMenu = null,
+        string? initialLocation = null,
+        string? initialCommand = null,
+        string? initialTitle = null
     ) {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _clipboard = clipboard;
         _contextMenu = contextMenu;
-        _session = _engine.CreateSession();
+        _initialCommand = initialCommand;
+        _initialTitle = initialTitle;
+        _session = _engine.CreateSession(initialLocation);
     }
 
     /* :: :: Constructor :: END :: */
@@ -97,6 +104,14 @@ public sealed class TerminalClient : IWindowClient {
         UpdateHostTitle();
         RebuildControls();
         _log.Info("PowerShell", "Opened Graphical PowerShell.");
+
+        if (!string.IsNullOrWhiteSpace(_initialCommand)) {
+            string cmd = _initialCommand;
+            _initialCommand = null;
+            _session.Execute(cmd);
+            _pinnedToBottom = true;
+            host.Invalidate();
+        }
     }
 
     public void OnClose() {
@@ -451,6 +466,10 @@ public sealed class TerminalClient : IWindowClient {
     }
 
     private void UpdateHostTitle() {
+        if (!string.IsNullOrWhiteSpace(_initialTitle)) {
+            _host?.SetTitle($"PowerShell - {_initialTitle}");
+            return;
+        }
         _host?.SetTitle($"PowerShell - {_session.CurrentLocation}");
     }
 

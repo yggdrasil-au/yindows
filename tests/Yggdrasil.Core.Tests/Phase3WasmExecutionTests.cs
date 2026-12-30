@@ -4,7 +4,9 @@ using System.Collections.Generic;
 using System.Text;
 using Xunit;
 using Yggdrasil.AssetSeeder;
+using yggdrasilKernel.Apps.FileExplorer;
 using yggdrasilKernel.Apps.SystemMonitor;
+using yggdrasilKernel.Apps.Terminal;
 using yggdrasilKernel.Contracts.Boot;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
@@ -388,5 +390,125 @@ public sealed class Phase3WasmExecutionTests {
         sysMon.Render(comp, new UiRect(0, 0, 860, 540), isFocused: true);
         Assert.Contains(comp.DrawnTexts, t => t.Contains("External Processes", StringComparison.Ordinal));
         Assert.Contains(comp.DrawnTexts, t => t.Contains("hello.wasm", StringComparison.Ordinal));
+    }
+
+    private sealed class ImmediateOpenWindowManager : IWindowManager {
+        private int _nextId = 1;
+        public List<(int Id, IAppDescriptor Desc, IWindowClient Client)> Opened { get; } = new();
+        public bool HasOpenWindows => Opened.Count > 0;
+        public int? FocusedWindowId => Opened.Count > 0 ? Opened[Opened.Count - 1].Id : null;
+        public IReadOnlyList<WindowSnapshot> GetWindows() => Array.Empty<WindowSnapshot>();
+        public void SetWorkArea(UiRect workArea) { }
+        public int OpenApp(IAppDescriptor descriptor) {
+            int id = _nextId++;
+            IWindowClient client = descriptor.CreateClient();
+            Opened.Add((id, descriptor, client));
+            client.OnOpen(new FakeWindowHost(), new UiRect(0, 0, descriptor.DefaultWidth, descriptor.DefaultHeight));
+            return id;
+        }
+        public bool CloseWindow(int windowId) => true;
+        public bool FocusWindow(int windowId) => true;
+        public bool ToggleMinimize(int windowId) => true;
+        public bool ToggleMaximize(int windowId) => true;
+        public void ClearFocus() { }
+        public void CloseAll() => Opened.Clear();
+        public bool ConsumeDisplayRefreshRequest() => false;
+        public bool ConsumeBackgroundRefreshRequest() => false;
+        public bool Update(UiInputSnapshot input, DateTime localNow) => false;
+        public void Render(ICompositor compositor) { }
+    }
+
+    private sealed class SampleListingFileSystem : IFileSystemService {
+        public Dictionary<string, byte[]> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool FileExists(string path) => Files.ContainsKey(path);
+        public bool DirectoryExists(string path) => true;
+        public void EnsureDirectory(string path) { }
+        public long GetFileLength(string path) => Files.TryGetValue(path, out byte[]? b) ? b.Length : 0;
+        public string ReadAllText(string path) => Encoding.UTF8.GetString(Files[path]);
+        public void WriteAllText(string path, string content) => Files[path] = Encoding.UTF8.GetBytes(content);
+        public byte[] ReadAllBytes(string path) => Files[path];
+        public byte[] ReadHeaderBytes(string path, int maxBytes) {
+            byte[] all = Files[path];
+            int take = Math.Min(all.Length, maxBytes);
+            byte[] slice = new byte[take];
+            Array.Copy(all, slice, take);
+            return slice;
+        }
+        public void WriteAllBytes(string path, byte[] bytes) => Files[path] = bytes;
+        public void CopyFile(string sourcePath, string destinationPath, bool overwrite = false) => Files[destinationPath] = Files[sourcePath];
+        public void MoveFile(string sourcePath, string destinationPath, bool overwrite = false) { Files[destinationPath] = Files[sourcePath]; Files.Remove(sourcePath); }
+        public void DeleteFile(string path) => Files.Remove(path);
+        public void DeleteDirectory(string path, bool recursive = false) { }
+        public string[] GetFiles(string path, string searchPattern = "*") => new[] { @"C:\Yindows\Samples\hello.wasm" };
+        public string[] GetDirectories(string path, string searchPattern = "*") => Array.Empty<string>();
+    }
+
+    [Fact]
+    public void ConsoleWasm_WithSpawnConsoleHost_LaunchesSinglePidInTerminalWindow() {
+        FakeFileSystem fs = new();
+        FakeVolumeService vols = new();
+        FakeClock clock = new();
+        BinaryHeaderDetector detector = new(fs);
+        FakeLog log = new();
+        ImmediateOpenWindowManager wm = new();
+        FakeDisplay display = new();
+        FakeRegistry reg = new();
+        FakeAccounts accounts = new();
+        FakeSession session = new();
+        FakeTime time = new();
+
+        fs.Files[@"C:\Yindows\Samples\hello.wasm"] = WasmSampleBuilder.BuildHelloWasm();
+        ExecutableDispatcher dispatcher = new(detector, null, log);
+        ProcessManager pm = new(fs, vols, clock, detector, wm, log);
+        PowerShellEngine engine = new(vols, fs, reg, accounts, session, time, display, dispatcher, wm, log, null, pm);
+        TerminalConsoleHostLauncher launcher = new(wm, engine, log);
+        pm.SetConsoleHostLauncher(launcher);
+
+        ProcessExecutionResult res = pm.Launch(
+            new ProcessStartRequest(@"C:\Yindows\Samples\hello.wasm", Array.Empty<string>(), @"C:\Yindows\Samples\", SpawnConsoleHost: true)
+        );
+
+        Assert.True(res.Succeeded, res.DiagnosticMessage);
+        Assert.NotNull(res.Process.WindowId);
+        Assert.Single(wm.Opened);
+        Assert.Equal("yggdrasil.terminal", wm.Opened[0].Desc.AppId);
+        TerminalClient term = Assert.IsType<TerminalClient>(wm.Opened[0].Client);
+        Assert.Contains(term.OutputLines, l => l.Text.Contains("Fibonacci(10) = 55", StringComparison.Ordinal));
+        // Exactly one process entry created (no duplicate PID).
+        Assert.Single(pm.GetProcesses());
+    }
+
+    [Fact]
+    public void FileExplorer_OpenConsoleWasm_LaunchesInTerminalInsteadOfTextPreview() {
+        SampleListingFileSystem fs = new();
+        FakeVolumeService vols = new();
+        FakeClock clock = new();
+        BinaryHeaderDetector detector = new(fs);
+        FakeLog log = new();
+        ImmediateOpenWindowManager wm = new();
+        FakeDisplay display = new();
+        FakeRegistry reg = new();
+        FakeAccounts accounts = new();
+        FakeSession session = new();
+        FakeTime time = new();
+
+        fs.Files[@"C:\Yindows\Samples\hello.wasm"] = WasmSampleBuilder.BuildHelloWasm();
+        ExecutableDispatcher dispatcher = new(detector, null, log);
+        ProcessManager pm = new(fs, vols, clock, detector, wm, log);
+        PowerShellEngine engine = new(vols, fs, reg, accounts, session, time, display, dispatcher, wm, log, null, pm);
+        pm.SetConsoleHostLauncher(new TerminalConsoleHostLauncher(wm, engine, log));
+
+        FileExplorerClient explorer = new(vols, fs, dispatcher, log, null, null, pm);
+        explorer.OnOpen(new FakeWindowHost(), new UiRect(0, 0, 960, 600));
+        explorer.NavigateTo(@"C:\Yindows\Samples\");
+        Assert.Single(explorer.Items);
+        explorer.OpenItemAt(0);
+
+        Assert.Single(wm.Opened);
+        Assert.Equal("yggdrasil.terminal", wm.Opened[0].Desc.AppId);
+        Assert.Contains("PowerShell", explorer.StatusText, StringComparison.Ordinal);
+        TerminalClient term = Assert.IsType<TerminalClient>(wm.Opened[0].Client);
+        Assert.Contains(term.OutputLines, l => l.Text.Contains("Fibonacci(10) = 55", StringComparison.Ordinal));
+        Assert.Single(pm.GetProcesses());
     }
 }

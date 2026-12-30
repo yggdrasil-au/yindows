@@ -6,6 +6,7 @@ using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
 using yggdrasilKernel.OS.Execution.Wasm;
+using yggdrasilKernel.OS.Execution.Win32;
 
 namespace yggdrasilKernel.OS.Execution;
 
@@ -32,6 +33,7 @@ public sealed class ProcessManager : IProcessManager {
     private readonly IExecutableFormatDetector _detector;
     private readonly IWindowManager? _windowManager;
     private readonly IKernelLog? _log;
+    private IConsoleHostLauncher? _consoleHostLauncher;
     private readonly List<ProcessRecord> _processes = new();
     private int _nextPid = 100;
 
@@ -41,7 +43,8 @@ public sealed class ProcessManager : IProcessManager {
         IClock clock,
         IExecutableFormatDetector detector,
         IWindowManager? windowManager = null,
-        IKernelLog? log = null
+        IKernelLog? log = null,
+        IConsoleHostLauncher? consoleHostLauncher = null
     ) {
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         _volumes = volumes ?? throw new ArgumentNullException(nameof(volumes));
@@ -49,6 +52,11 @@ public sealed class ProcessManager : IProcessManager {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _windowManager = windowManager;
         _log = log;
+        _consoleHostLauncher = consoleHostLauncher;
+    }
+
+    public void SetConsoleHostLauncher(IConsoleHostLauncher? launcher) {
+        _consoleHostLauncher = launcher;
     }
 
     public IReadOnlyList<ProcessInfo> GetProcesses() {
@@ -94,7 +102,7 @@ public sealed class ProcessManager : IProcessManager {
         }
 
         ExecutableProbeInfo probe = _detector.InspectFile(path);
-        if (probe.Format != ExecutableFormat.Wasm || !probe.IsValidHeader) {
+        if (!probe.IsValidHeader || (probe.Format != ExecutableFormat.Wasm && probe.Format != ExecutableFormat.Pe32Plus)) {
             return FailResult(path, $"Format '{probe.Format}' is not directly executable yet: {probe.DiagnosticMessage}");
         }
 
@@ -107,11 +115,57 @@ public sealed class ProcessManager : IProcessManager {
             return FailResult(path, $"Access denied reading '{path}': {ex.Message}");
         }
 
+        if (probe.Format == ExecutableFormat.Pe32Plus) {
+            return LaunchWin32Pe32Plus(path, name, binary, request);
+        }
+
         WasmModule module;
         try {
             module = WasmBinaryDecoder.Decode(binary);
         } catch (WasmTrapException ex) {
             return FailResult(path, $"WASM decode error: {ex.Message}");
+        }
+
+        // Check whether this module exports ygg_render before allocating a PID so console
+        // launches delegated to a terminal window create exactly one process entry.
+        bool isGuiModule = ModuleExportsFunction(module, "ygg_render");
+        if (!isGuiModule && request.SpawnConsoleHost && _consoleHostLauncher is not null) {
+            string commandLine = BuildTerminalRunCommand(path, request.Arguments);
+            int beforeCount = _processes.Count;
+            int? termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
+            if (termWinId is int winId) {
+                ProcessRecord? spawned = null;
+                for (int i = _processes.Count - 1; i >= beforeCount; i--) {
+                    if (string.Equals(_processes[i].Info.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)) {
+                        spawned = _processes[i];
+                        break;
+                    }
+                }
+                if (spawned is not null) {
+                    spawned.Info = spawned.Info with { WindowId = winId };
+                    string okMsg = $"Launched '{name}' in PowerShell (PID {spawned.Info.Pid}, Window #{winId}).";
+                    _log?.Info(LogSource, okMsg);
+                    return new ProcessExecutionResult(true, spawned.Info, string.Empty, string.Empty, okMsg);
+                }
+
+                DateTime now = _clock.GetUtcNow();
+                ProcessInfo pendingInfo = new(
+                    -1,
+                    name,
+                    path,
+                    "WebAssembly (WASM)",
+                    ProcessKind.Console,
+                    ProcessState.Running,
+                    0,
+                    now,
+                    null,
+                    winId,
+                    0,
+                    0,
+                    $"Launched in PowerShell (Window #{winId})."
+                );
+                return new ProcessExecutionResult(true, pendingInfo, string.Empty, string.Empty, $"Launched '{name}' in PowerShell (Window #{winId}).");
+            }
         }
 
         int pid = _nextPid++;
@@ -137,7 +191,6 @@ public sealed class ProcessManager : IProcessManager {
             return FailResult(path, $"WASM instantiation failed: {ex.Message}");
         }
 
-        bool isGuiModule = instance.TryFindExportedFunction("ygg_render", out _);
         ProcessInfo initialInfo = new(
             pid,
             name,
@@ -405,6 +458,173 @@ public sealed class ProcessManager : IProcessManager {
         );
         _log?.Warning(LogSource, message);
         return new ProcessExecutionResult(false, info, string.Empty, message + "\n", message);
+    }
+
+    private ProcessExecutionResult LaunchWin32Pe32Plus(
+        string path,
+        string name,
+        byte[] binary,
+        ProcessStartRequest request
+    ) {
+        ushort subsystem = Pe32PlusLoader.PeekSubsystem(binary);
+        bool isGuiSubsystem = subsystem == 2;
+
+        // Delegate CUI console .exe launches to PowerShell terminal when requested (e.g. from File Explorer)
+        // so exactly one PID is created and output appears inside a real terminal window.
+        if (!isGuiSubsystem && request.SpawnConsoleHost && _consoleHostLauncher is not null) {
+            string commandLine = BuildTerminalRunCommand(path, request.Arguments);
+            int beforeCount = _processes.Count;
+            int? termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
+            if (termWinId is int winId) {
+                ProcessRecord? spawned = null;
+                for (int i = _processes.Count - 1; i >= beforeCount; i--) {
+                    if (string.Equals(_processes[i].Info.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)) {
+                        spawned = _processes[i];
+                        break;
+                    }
+                }
+                if (spawned is not null) {
+                    spawned.Info = spawned.Info with { WindowId = winId };
+                    string okMsg = $"Launched '{name}' in PowerShell (PID {spawned.Info.Pid}, Window #{winId}).";
+                    _log?.Info(LogSource, okMsg);
+                    return new ProcessExecutionResult(true, spawned.Info, string.Empty, string.Empty, okMsg);
+                }
+
+                DateTime now = _clock.GetUtcNow();
+                ProcessInfo pending = new(
+                    -1,
+                    name,
+                    path,
+                    "Windows PE32+",
+                    ProcessKind.Console,
+                    ProcessState.Running,
+                    0,
+                    now,
+                    null,
+                    winId,
+                    0,
+                    0,
+                    $"Launched in PowerShell (Window #{winId})."
+                );
+                return new ProcessExecutionResult(true, pending, string.Empty, string.Empty, $"Launched '{name}' in PowerShell (Window #{winId}).");
+            }
+        }
+
+        Pe32PlusImage image;
+        try {
+            image = Pe32PlusLoader.Load(binary);
+        } catch (Win32TrapException ex) {
+            return FailResult(path, $"PE32+ load error: {ex.Message}");
+        }
+
+        int pid = _nextPid++;
+        DateTime startedUtc = _clock.GetUtcNow();
+        ProcessInfo initialInfo = new(
+            pid,
+            name,
+            path,
+            "Windows PE32+",
+            image.IsGuiSubsystem ? ProcessKind.Gui : ProcessKind.Console,
+            ProcessState.Running,
+            0,
+            startedUtc,
+            null,
+            null,
+            0,
+            image.Memory.TotalAllocatedBytes,
+            "Starting Win32 sandbox..."
+        );
+        ProcessRecord record = TrackProcess(initialInfo);
+
+        string cmdLine = BuildTerminalRunCommand(path, request.Arguments);
+        Win32SandboxEnvironment sandbox = new(
+            pid,
+            name,
+            cmdLine,
+            image.Memory,
+            _fileSystem,
+            _volumes,
+            _clock,
+            _windowManager,
+            request.AllowGui,
+            (newState, code, msg) => {
+                record.Info = record.Info with {
+                    State = record.Info.State == ProcessState.Terminated ? ProcessState.Terminated : newState,
+                    ExitCode = code,
+                    ExitedUtc = _clock.GetUtcNow(),
+                    LastStatusMessage = msg,
+                };
+            }
+        );
+
+        X64CpuEmulator cpu = new();
+        int exitCode = 0;
+        ProcessState finalState = ProcessState.Exited;
+        string statusMessage;
+
+        try {
+            exitCode = cpu.Run(image, sandbox, Math.Max(1000, request.MaxFuel));
+            statusMessage = sandbox.OpenedWindowId is int winId
+                ? $"Running GUI dialog in window #{winId}."
+                : $"Exited with code {exitCode}.";
+            if (sandbox.OpenedWindowId.HasValue) {
+                finalState = ProcessState.Running;
+            }
+        } catch (Win32TrapException ex) {
+            exitCode = -1;
+            finalState = ProcessState.Trapped;
+            statusMessage = $"Win32 trap: {ex.Message}";
+            _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {ex.Message}");
+        }
+
+        record.AccumulatedInstructions = cpu.InstructionsExecuted;
+        record.Info = record.Info with {
+            Kind = sandbox.OpenedWindowId.HasValue ? ProcessKind.Gui : record.Info.Kind,
+            State = finalState,
+            ExitCode = exitCode,
+            ExitedUtc = finalState == ProcessState.Running ? null : _clock.GetUtcNow(),
+            WindowId = sandbox.OpenedWindowId,
+            InstructionsExecuted = cpu.InstructionsExecuted,
+            LinearMemoryBytes = image.Memory.TotalAllocatedBytes,
+            LastStatusMessage = statusMessage,
+        };
+
+        string stderr = sandbox.StandardError;
+        if (finalState == ProcessState.Trapped && stderr.Length == 0) {
+            stderr = statusMessage + "\n";
+        }
+
+        _log?.Info(LogSource, $"PID {pid} ({name}) [Win32] {statusMessage} ({cpu.InstructionsExecuted} insns).");
+        return new ProcessExecutionResult(
+            finalState == ProcessState.Exited || finalState == ProcessState.Running,
+            record.Info,
+            sandbox.StandardOutput,
+            stderr,
+            statusMessage
+        );
+    }
+
+    private static bool ModuleExportsFunction(WasmModule module, string exportName) {
+        for (int i = 0; i < module.Exports.Length; i++) {
+            WasmExport exp = module.Exports[i];
+            if (exp.Kind == WasmExportKind.Function && string.Equals(exp.Name, exportName, StringComparison.Ordinal)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string BuildTerminalRunCommand(string path, string[]? arguments) {
+        string cmd = $"run \"{path}\"";
+        if (arguments is not null) {
+            for (int i = 0; i < arguments.Length; i++) {
+                string arg = arguments[i];
+                if (!string.IsNullOrEmpty(arg)) {
+                    cmd += arg.IndexOf(' ') >= 0 ? $" \"{arg}\"" : $" {arg}";
+                }
+            }
+        }
+        return cmd;
     }
 
     private static string ExtractFileName(string path) {

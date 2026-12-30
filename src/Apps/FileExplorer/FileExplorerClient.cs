@@ -717,10 +717,12 @@ public sealed class FileExplorerClient : IWindowClient {
                 bool isWritable = _currentPath.Length > 0 && !_volumes.IsDriveReadOnly(_currentPath);
                 bool canMutate = isWritable && !item.IsDrive && !ProtectedSystemPaths.IsProtectedSystemFile(item.FullPath);
                 bool canPaste = isWritable && _clipboard is not null && _clipboard.TryGetFiles(out _);
-                bool isWasm = !item.IsDrive && !item.IsDirectory && item.Name.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase);
+                bool isRunnable = !item.IsDrive && !item.IsDirectory
+                    && (item.Name.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase)
+                        || item.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
                 List<ContextMenuItem> itemMenu = new();
-                if (isWasm && _processManager is not null) {
-                    itemMenu.Add(new("run_wasm", "Run Executable", "Enter", true, false, () => OpenItemAt(_selectedIndex)));
+                if (isRunnable && _processManager is not null) {
+                    itemMenu.Add(new("run_exec", "Run Executable", "Enter", true, false, () => OpenItemAt(_selectedIndex)));
                     itemMenu.Add(new("sep0", string.Empty, string.Empty, false, true));
                 }
                 itemMenu.Add(new("open", "Open", "Enter", true, false, () => OpenItemAt(_selectedIndex)));
@@ -993,7 +995,9 @@ public sealed class FileExplorerClient : IWindowClient {
         if (_executableDispatcher is not null) {
             ExecutionDispatchResult dispatch = _executableDispatcher.Dispatch(entry.FullPath);
             probe = dispatch.ProbeInfo;
-            if (probe.Format == ExecutableFormat.Wasm && probe.IsValidHeader && _processManager is not null) {
+            if ((probe.Format == ExecutableFormat.Wasm || probe.Format == ExecutableFormat.Pe32Plus)
+                && probe.IsValidHeader
+                && _processManager is not null) {
                 RunWasmExecutable(entry);
                 return;
             }
@@ -1021,11 +1025,13 @@ public sealed class FileExplorerClient : IWindowClient {
         }
         string workDir = string.IsNullOrWhiteSpace(_currentPath) ? @"C:\" : _currentPath;
         ProcessExecutionResult res = _processManager.Launch(
-            new ProcessStartRequest(entry.FullPath, Array.Empty<string>(), workDir, AllowGui: true)
+            new ProcessStartRequest(entry.FullPath, Array.Empty<string>(), workDir, AllowGui: true, SpawnConsoleHost: true)
         );
-        if (res.Process.Kind == ProcessKind.Gui && res.Succeeded) {
+        if (res.Succeeded && res.Process.WindowId is int winId) {
             ClosePreview();
-            _statusText = $"Launched GUI app '{entry.Name}' (PID {res.Process.Pid})";
+            _statusText = res.Process.Kind == ProcessKind.Gui
+                ? $"Launched GUI app '{entry.Name}' (PID {res.Process.Pid})"
+                : $"Launched '{entry.Name}' in PowerShell (Window #{winId})";
             _host?.Invalidate();
             return;
         }

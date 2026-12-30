@@ -149,7 +149,7 @@ public sealed class ExecutionAndLayoutTests {
         ExecutionDispatchResult pe64Result = dispatcher.Dispatch(@"C:\pe64.exe");
         Assert.True(pe64Result.Handled);
         Assert.Equal("Windows PE", pe64Result.PersonalityName);
-        Assert.Equal(ExecutionStatus.NotExecutedInPhase1, pe64Result.Status);
+        Assert.Equal(ExecutionStatus.Executed, pe64Result.Status);
 
         ExecutionDispatchResult elf32Result = dispatcher.Dispatch(@"C:\elf32");
         Assert.True(elf32Result.Handled);

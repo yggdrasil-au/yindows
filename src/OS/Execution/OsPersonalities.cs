@@ -38,12 +38,23 @@ public sealed class WindowsPePersonality : IOsPersonality {
             );
         }
 
+        if (probeInfo.Format == ExecutableFormat.Pe32Plus
+            && string.Equals(probeInfo.TargetArchitecture, "x86-64", StringComparison.OrdinalIgnoreCase)) {
+            return new ExecutionDispatchResult(
+                true,
+                Name,
+                ExecutionStatus.Executed,
+                probeInfo,
+                $"Executable Windows PE32+ ({probeInfo.TargetArchitecture}, {probeInfo.SubsystemHint}) via Win32 Sandbox. Launch via 'run <path>', Start-Process, or File Explorer."
+            );
+        }
+
         return new ExecutionDispatchResult(
             true,
             Name,
             ExecutionStatus.NotExecutedInPhase1,
             probeInfo,
-            $"Phase 1 stub: recognized {probeInfo.Format} ({probeInfo.TargetArchitecture}, {probeInfo.SubsystemHint}); execution requires Ring-3 processes and Win32 compatibility layer."
+            $"Recognized {probeInfo.Format} ({probeInfo.TargetArchitecture}, {probeInfo.SubsystemHint}); only PE32+ (x86-64) is currently supported in the Win32 sandbox."
         );
     }
 }

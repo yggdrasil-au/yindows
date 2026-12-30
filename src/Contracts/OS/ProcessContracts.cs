@@ -21,8 +21,13 @@ public sealed record ProcessStartRequest(
     string[] Arguments,
     string WorkingDirectory,
     int MaxFuel = 5_000_000,
-    bool AllowGui = true
+    bool AllowGui = true,
+    bool SpawnConsoleHost = false
 );
+
+public interface IConsoleHostLauncher {
+    int? LaunchCommandInTerminal(string commandLine, string? workingDirectory = null, string? title = null);
+}
 
 public sealed record ProcessInfo(
     int Pid,

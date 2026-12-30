@@ -226,7 +226,7 @@ public sealed class KernelServices {
         IKeyDebugLogService keyDebugLogService = new KeyDebugLogService(clock.GetUtcNow);
         IInputService inputService = new InputRouter(keyDebugLogService, clock.GetUtcNow);
         IWindowManager windowManager = new WindowManagerService(compositor, logger, contextMenuService);
-        IProcessManager processManager = new ProcessManager(
+        ProcessManager processManager = new(
             fileSystemService,
             systemVolumeService,
             clock,
@@ -248,6 +248,14 @@ public sealed class KernelServices {
             bootEnvironmentService,
             processManager
         );
+        IConsoleHostLauncher consoleHostLauncher = new TerminalConsoleHostLauncher(
+            windowManager,
+            powerShellEngine,
+            logger,
+            clipboardService,
+            contextMenuService
+        );
+        processManager.SetConsoleHostLauncher(consoleHostLauncher);
         IAppRegistry appRegistry = new AppRegistry();
         appRegistry.Register(
             new SettingsAppDescriptor(

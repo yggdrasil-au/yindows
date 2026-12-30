@@ -98,6 +98,11 @@ internal static class Program {
         StageGeneratedAsset(builder, stagedPaths, @"Yindows\Samples\sysinfo.wasm", WasmSampleBuilder.BuildSysInfoWasm());
         StageGeneratedAsset(builder, stagedPaths, @"Yindows\Samples\bounce.wasm", WasmSampleBuilder.BuildBounceGuiWasm());
 
+        string winSamplesBin = ResolveWinSamplesBinDirectory();
+        TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "hello_win.exe"), @"Yindows\Samples\Win\hello_win.exe", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "sandbox_io.exe"), @"Yindows\Samples\Win\sandbox_io.exe", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "msgbox_win.exe"), @"Yindows\Samples\Win\msgbox_win.exe", File.ReadAllBytes);
+
         string manifestContent = stagedPaths.Count == 0
             ? string.Empty
             : string.Join("\n", stagedPaths) + "\n";
@@ -164,6 +169,11 @@ internal static class Program {
         WriteLiveGenerated(@"Yindows\Samples\hello.wasm", WasmSampleBuilder.BuildHelloWasm());
         WriteLiveGenerated(@"Yindows\Samples\sysinfo.wasm", WasmSampleBuilder.BuildSysInfoWasm());
         WriteLiveGenerated(@"Yindows\Samples\bounce.wasm", WasmSampleBuilder.BuildBounceGuiWasm());
+
+        string winSamplesBin = ResolveWinSamplesBinDirectory();
+        CopyLive(Path.Combine(winSamplesBin, "hello_win.exe"), @"Yindows\Samples\Win\hello_win.exe", File.ReadAllBytes);
+        CopyLive(Path.Combine(winSamplesBin, "sandbox_io.exe"), @"Yindows\Samples\Win\sandbox_io.exe", File.ReadAllBytes);
+        CopyLive(Path.Combine(winSamplesBin, "msgbox_win.exe"), @"Yindows\Samples\Win\msgbox_win.exe", File.ReadAllBytes);
 
         Console.WriteLine($"[AssetSeeder] Mirrored {stagedPaths.Count} live backup asset(s) to {liveAssetsDir}");
     }
@@ -327,6 +337,18 @@ internal static class Program {
         using MemoryStream stream = new();
         bitmap.Save(stream, ImageFormat.Png);
         return stream.ToArray();
+    }
+
+    private static string ResolveWinSamplesBinDirectory() {
+        string? searchDir = Directory.GetCurrentDirectory();
+        for (int depth = 0; depth < 6 && !string.IsNullOrEmpty(searchDir); depth++) {
+            string candidate = Path.Combine(searchDir, "Samples", "win", "bin");
+            if (Directory.Exists(candidate)) {
+                return candidate;
+            }
+            searchDir = Path.GetDirectoryName(searchDir);
+        }
+        return Path.Combine(Directory.GetCurrentDirectory(), "Samples", "win", "bin");
     }
 
     private static string ResolveWindowsDirectory() {
