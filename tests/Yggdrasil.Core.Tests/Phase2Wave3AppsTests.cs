@@ -159,18 +159,18 @@ public sealed class Phase2Wave3AppsTests {
         UiRect minClient = new(100, 80, 640, 388);
         sysmon.OnOpen(host, minClient);
 
-        // Verify all 4 tabs lay out cleanly within min bounds without sidebar overlap.
+        // Verify all 5 tabs lay out cleanly within min bounds without sidebar overlap.
         int sidebarRight = minClient.X + Math.Min(compositor.Scale(188), minClient.Width / 2);
         foreach (SystemMonitorTab tab in Enum.GetValues<SystemMonitorTab>()) {
             sysmon.SelectTab(tab);
             sysmon.Render(compositor, minClient, true);
             IReadOnlyList<UiRect> rects = sysmon.GetButtonBoundsSnapshot();
-            Assert.True(rects.Count >= 4);
-            for (int i = 0; i < 4; i++) {
+            Assert.True(rects.Count >= 5);
+            for (int i = 0; i < 5; i++) {
                 Assert.True(rects[i].X >= minClient.X);
                 Assert.True(rects[i].Right <= sidebarRight);
             }
-            for (int i = 4; i < rects.Count; i++) {
+            for (int i = 5; i < rects.Count; i++) {
                 Assert.True(rects[i].X >= sidebarRight, $"Tab {tab} button {i} overflowed into sidebar.");
                 Assert.True(rects[i].Right <= minClient.Right, $"Tab {tab} button {i} overflowed right.");
                 Assert.True(rects[i].Bottom <= minClient.Bottom, $"Tab {tab} button {i} overflowed bottom.");

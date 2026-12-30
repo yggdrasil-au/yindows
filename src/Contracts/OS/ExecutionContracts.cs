@@ -8,6 +8,7 @@ public enum ExecutableFormat {
     Elf32,
     Elf64,
     YggdrasilNativeManifest,
+    Wasm,
 }
 
 public sealed record ExecutableProbeInfo(
@@ -23,6 +24,10 @@ public enum ExecutionStatus {
     NotExecutedInPhase1,
     UnsupportedFormat,
     InvalidImage,
+    Executed,
+    LaunchedGui,
+    RuntimeTrap,
+    Terminated,
 }
 
 public sealed record ExecutionDispatchResult(

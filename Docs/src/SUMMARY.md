@@ -10,6 +10,7 @@
 - [Pre-OS Boot Menu and Shell](./current/preos.md)
 - [OS Services (Registry, Accounts, Time, Execution)](./current/os-services.md)
 - [Yggdrasil PowerShell 7 Engine](./current/powershell.md)
+- [External Execution Runtime (WebAssembly)](./current/execution-runtime.md)
 - [Graphical Shell and Compositor](./current/ui-shell.md)
 - [OS & Application Feature Matrix and Gaps](./current/feature-matrix.md)
 

@@ -16,6 +16,7 @@ public sealed class SystemMonitorAppDescriptor : IAppDescriptor {
     private readonly IRegistryService _registry;
     private readonly IWindowManager _windowManager;
     private readonly IBootEnvironmentService? _bootEnvironment;
+    private readonly IProcessManager? _processManager;
 
     public SystemMonitorAppDescriptor(
         IClock clock,
@@ -25,7 +26,8 @@ public sealed class SystemMonitorAppDescriptor : IAppDescriptor {
         ISessionManager sessionManager,
         IRegistryService registry,
         IWindowManager windowManager,
-        IBootEnvironmentService? bootEnvironment = null
+        IBootEnvironmentService? bootEnvironment = null,
+        IProcessManager? processManager = null
     ) {
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
         _log = log ?? throw new ArgumentNullException(nameof(log));
@@ -35,6 +37,7 @@ public sealed class SystemMonitorAppDescriptor : IAppDescriptor {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _bootEnvironment = bootEnvironment;
+        _processManager = processManager;
     }
 
     public string AppId => "yggdrasil.sysmon";
@@ -55,7 +58,8 @@ public sealed class SystemMonitorAppDescriptor : IAppDescriptor {
             _sessionManager,
             _registry,
             _windowManager,
-            _bootEnvironment
+            _bootEnvironment,
+            _processManager
         );
     }
 }

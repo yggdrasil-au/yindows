@@ -13,6 +13,7 @@ public sealed class FileExplorerAppDescriptor : IAppDescriptor {
     private readonly IKernelLog? _log;
     private readonly IClipboardService? _clipboard;
     private readonly IContextMenuService? _contextMenu;
+    private readonly IProcessManager? _processManager;
 
     public FileExplorerAppDescriptor(
         ISystemVolumeService volumes,
@@ -20,7 +21,8 @@ public sealed class FileExplorerAppDescriptor : IAppDescriptor {
         IExecutableDispatcher? executableDispatcher = null,
         IKernelLog? log = null,
         IClipboardService? clipboard = null,
-        IContextMenuService? contextMenu = null
+        IContextMenuService? contextMenu = null,
+        IProcessManager? processManager = null
     ) {
         _volumes = volumes ?? throw new ArgumentNullException(nameof(volumes));
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
@@ -28,6 +30,7 @@ public sealed class FileExplorerAppDescriptor : IAppDescriptor {
         _log = log;
         _clipboard = clipboard;
         _contextMenu = contextMenu;
+        _processManager = processManager;
     }
 
     public string AppId => "yggdrasil.fileexplorer";
@@ -46,7 +49,8 @@ public sealed class FileExplorerAppDescriptor : IAppDescriptor {
             _executableDispatcher,
             _log,
             _clipboard,
-            _contextMenu
+            _contextMenu,
+            _processManager
         );
     }
 }

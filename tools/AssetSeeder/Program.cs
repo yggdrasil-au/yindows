@@ -94,6 +94,10 @@ internal static class Program {
             File.ReadAllBytes
         );
 
+        StageGeneratedAsset(builder, stagedPaths, @"Yindows\Samples\hello.wasm", WasmSampleBuilder.BuildHelloWasm());
+        StageGeneratedAsset(builder, stagedPaths, @"Yindows\Samples\sysinfo.wasm", WasmSampleBuilder.BuildSysInfoWasm());
+        StageGeneratedAsset(builder, stagedPaths, @"Yindows\Samples\bounce.wasm", WasmSampleBuilder.BuildBounceGuiWasm());
+
         string manifestContent = stagedPaths.Count == 0
             ? string.Empty
             : string.Join("\n", stagedPaths) + "\n";
@@ -148,12 +152,36 @@ internal static class Program {
         CopyLive(Path.Combine(windowsDir, "System32", "@WLOGO_96x96.png"), @"Windows\System32\start_logo.png", path => RenderScaledPng(path, StartLogoSize, StartLogoSize));
         CopyLive(Path.Combine(windowsDir, "System32", "diskmgmt.msc"), @"Windows\System32\diskmgmt.msc", File.ReadAllBytes);
 
+        void WriteLiveGenerated(string relPath, byte[] payload) {
+            string dest = Path.Combine(liveAssetsDir, relPath);
+            string? dir = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrEmpty(dir)) {
+                Directory.CreateDirectory(dir);
+            }
+            File.WriteAllBytes(dest, payload);
+        }
+
+        WriteLiveGenerated(@"Yindows\Samples\hello.wasm", WasmSampleBuilder.BuildHelloWasm());
+        WriteLiveGenerated(@"Yindows\Samples\sysinfo.wasm", WasmSampleBuilder.BuildSysInfoWasm());
+        WriteLiveGenerated(@"Yindows\Samples\bounce.wasm", WasmSampleBuilder.BuildBounceGuiWasm());
+
         Console.WriteLine($"[AssetSeeder] Mirrored {stagedPaths.Count} live backup asset(s) to {liveAssetsDir}");
     }
 
     /* :: :: Entry Point :: END :: */
     // //
     /* :: :: Asset Staging Helpers :: START :: */
+
+    private static void StageGeneratedAsset(
+        Fat32ImageBuilder builder,
+        List<string> stagedPaths,
+        string targetRelativePath,
+        byte[] payload
+    ) {
+        builder.AddFile(targetRelativePath, payload);
+        stagedPaths.Add(targetRelativePath);
+        Console.WriteLine($"[AssetSeeder] Generated {targetRelativePath} ({payload.Length:N0} bytes)");
+    }
 
     private static void TryStageAsset(
         Fat32ImageBuilder builder,

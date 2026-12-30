@@ -109,7 +109,10 @@ public static class PsBuiltInCmdlets {
         r.Register("Stop-Window", "System", "Stop-Window <id>", "Closes an open window by WindowId.", HandleStopWindow, "kill");
         r.Register("Get-KernelLog", "System", "Get-KernelLog [-Last <n>]", "Gets recent structured kernel log entries.", HandleGetKernelLog, "klog");
         r.Register("Get-BootInfo", "System", "Get-BootInfo", "Gets Live vs Installed boot mode and embedded asset status.", HandleGetBootInfo, "bootinfo");
-        r.Register("Test-Executable", "System", "Test-Executable <path>", "Inspects PE/ELF/YAPP executable headers.", HandleTestExecutable, "inspect");
+        r.Register("Test-Executable", "System", "Test-Executable <path>", "Inspects PE/ELF/WASM/YAPP executable headers.", HandleTestExecutable, "inspect");
+        r.Register("Start-Process", "Processes", "Start-Process <path> [args...]", "Executes a sandboxed external binary (.wasm).", HandleStartProcess, "run", "exec");
+        r.Register("Get-Process", "Processes", "Get-Process", "Lists running and recent external processes.", HandleGetProcess, "gproc");
+        r.Register("Stop-Process", "Processes", "Stop-Process <pid>", "Terminates a running external process by PID.", HandleStopProcess, "killproc");
         r.Register("Exit-Session", "Shell", "Exit-Session", "Closes the PowerShell window or returns to PreOS.", HandleExitSession, "exit", "quit");
 
         return r;
@@ -1226,6 +1229,82 @@ public static class PsBuiltInCmdlets {
                 ("Path", res.ProbeInfo.Path)
             ),
         };
+    }
+
+    private static List<PsObject> HandleStartProcess(PsCmdletContext ctx, PsCmdletInvocation inv) {
+        if (ctx.ProcessManager is null) {
+            ctx.WriteError("Start-Process: Process manager is unavailable.");
+            return new List<PsObject>();
+        }
+
+        string? rawPath = inv.TryGetNamed("FilePath", out object? fp)
+            ? PsValueConverter.ToDisplayString(fp)
+            : (inv.PositionalArguments.Count > 0 ? PsValueConverter.ToDisplayString(inv.PositionalArguments[0]) : null);
+
+        if (string.IsNullOrWhiteSpace(rawPath)
+            || !ctx.Providers.TryResolvePath(ctx.CurrentLocation, rawPath, out PsResolvedPath target, out _)
+            || target.Provider != PsProviderKind.FileSystem) {
+            ctx.WriteError("Start-Process: Valid executable path is required.");
+            return new List<PsObject>();
+        }
+
+        int argStart = inv.TryGetNamed("FilePath", out _) ? 0 : 1;
+        string[] args = new string[Math.Max(0, inv.PositionalArguments.Count - argStart)];
+        for (int i = 0; i < args.Length; i++) {
+            args[i] = PsValueConverter.ToDisplayString(inv.PositionalArguments[argStart + i]);
+        }
+
+        ProcessExecutionResult res = ctx.ProcessManager.Launch(
+            new ProcessStartRequest(target.DisplayPath, args, ctx.CurrentLocation, AllowGui: ctx.WindowManager is not null)
+        );
+        PsEvaluator.EmitProcessResult(ctx, res);
+        ctx.Evaluator.SetVariable("LASTEXITCODE", (long)res.Process.ExitCode);
+        return new List<PsObject>();
+    }
+
+    private static List<PsObject> HandleGetProcess(PsCmdletContext ctx, PsCmdletInvocation inv) {
+        if (ctx.ProcessManager is null) {
+            ctx.WriteError("Get-Process: Process manager is unavailable.");
+            return new List<PsObject>();
+        }
+        IReadOnlyList<ProcessInfo> procs = ctx.ProcessManager.GetProcesses();
+        List<PsObject> list = new(procs.Count);
+        for (int i = 0; i < procs.Count; i++) {
+            ProcessInfo p = procs[i];
+            list.Add(PsObject.Create(
+                "ProcessInfo",
+                new[] { "Pid", "Name", "Kind", "State", "ExitCode", "MemKiB", "Insns" },
+                ("Pid", (long)p.Pid),
+                ("Name", p.Name),
+                ("Kind", p.Kind.ToString()),
+                ("State", p.State.ToString()),
+                ("ExitCode", (long)p.ExitCode),
+                ("MemKiB", (long)(p.LinearMemoryBytes / 1024)),
+                ("Insns", p.InstructionsExecuted)
+            ));
+        }
+        return list;
+    }
+
+    private static List<PsObject> HandleStopProcess(PsCmdletContext ctx, PsCmdletInvocation inv) {
+        if (ctx.ProcessManager is null) {
+            ctx.WriteError("Stop-Process: Process manager is unavailable.");
+            return new List<PsObject>();
+        }
+        int pid = GetIntArg(inv, "Id", -1);
+        if (pid < 0 && inv.PositionalArguments.Count > 0) {
+            int.TryParse(PsValueConverter.ToDisplayString(inv.PositionalArguments[0]), out pid);
+        }
+        if (pid < 0) {
+            ctx.WriteError("Stop-Process: Valid numeric PID is required.");
+            return new List<PsObject>();
+        }
+        if (ctx.ProcessManager.KillProcess(pid, out string msg)) {
+            ctx.WriteImmediate(msg, PsStreamKind.Output);
+        } else {
+            ctx.WriteError($"Stop-Process: {msg}");
+        }
+        return new List<PsObject>();
     }
 
     private static List<PsObject> HandleExitSession(PsCmdletContext ctx, PsCmdletInvocation inv) {

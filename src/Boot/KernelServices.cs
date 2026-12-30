@@ -208,6 +208,7 @@ public sealed class KernelServices {
             logger
         );
         IOsPersonality[] personalities = new IOsPersonality[] {
+            new WasmPersonality(),
             new WindowsPePersonality(),
             new LinuxElfPersonality(),
             new YggdrasilNativePersonality(),
@@ -225,6 +226,14 @@ public sealed class KernelServices {
         IKeyDebugLogService keyDebugLogService = new KeyDebugLogService(clock.GetUtcNow);
         IInputService inputService = new InputRouter(keyDebugLogService, clock.GetUtcNow);
         IWindowManager windowManager = new WindowManagerService(compositor, logger, contextMenuService);
+        IProcessManager processManager = new ProcessManager(
+            fileSystemService,
+            systemVolumeService,
+            clock,
+            executableDetector,
+            windowManager,
+            logger
+        );
         IPowerShellEngine powerShellEngine = new PowerShellEngine(
             systemVolumeService,
             fileSystemService,
@@ -236,7 +245,8 @@ public sealed class KernelServices {
             executableDispatcher,
             windowManager,
             logger,
-            bootEnvironmentService
+            bootEnvironmentService,
+            processManager
         );
         IAppRegistry appRegistry = new AppRegistry();
         appRegistry.Register(
@@ -260,7 +270,8 @@ public sealed class KernelServices {
                 executableDispatcher,
                 logger,
                 clipboardService,
-                contextMenuService
+                contextMenuService,
+                processManager
             )
         );
         appRegistry.Register(
@@ -272,7 +283,8 @@ public sealed class KernelServices {
                 sessionManager,
                 registryService,
                 windowManager,
-                bootEnvironmentService
+                bootEnvironmentService,
+                processManager
             )
         );
         appRegistry.Register(
@@ -322,7 +334,8 @@ public sealed class KernelServices {
             bootEnvironmentService,
             installerService,
             bootMenu,
-            diskManagementService
+            diskManagementService,
+            processManager
         );
         IUiSessionHost uiSessionHost = new UiSessionHost(
             compositor,

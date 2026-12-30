@@ -31,8 +31,8 @@
         <Compile Include="..\..\src\OS\Time\TimeZones.cs" Link="Linked\OS\Time\TimeZones.cs" />
         <Compile Include="..\..\src\OS\Time\TimeZoneCatalog.Generated.cs" Link="Linked\OS\Time\TimeZoneCatalog.Generated.cs" />
         <Compile Include="..\..\src\OS\Time\TimeService.cs" Link="Linked\OS\Time\TimeService.cs" />
-        <Compile Include="..\..\src\OS\Execution\BinaryHeaderDetector.cs" Link="Linked\OS\Execution\BinaryHeaderDetector.cs" />
-        <Compile Include="..\..\src\OS\Execution\OsPersonalities.cs" Link="Linked\OS\Execution\OsPersonalities.cs" />
+        <Compile Include="..\..\src\OS\Execution\**\*.cs" Link="Linked\OS\Execution\%(RecursiveDir)%(Filename)%(Extension)" />
+        <Compile Include="..\..\tools\AssetSeeder\WasmSampleBuilder.cs" Link="Linked\AssetSeeder\WasmSampleBuilder.cs" />
         <Compile Include="..\..\src\OS\Assets\AssetSeederService.cs" Link="Linked\OS\Assets\AssetSeederService.cs" />
         <Compile Include="..\..\src\OS\Assets\EmbeddedLiveAssetProvider.cs" Link="Linked\OS\Assets\EmbeddedLiveAssetProvider.cs" />
         <Compile Include="..\..\src\OS\Session\BootEnvironmentService.cs" Link="Linked\OS\Session\BootEnvironmentService.cs" />

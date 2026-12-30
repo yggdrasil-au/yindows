@@ -35,6 +35,7 @@ public sealed class PreOsShell : IPreOsHost {
     private readonly IOsInstallerService? _installerService;
     private readonly BootMenuController? _bootMenu;
     private readonly IDiskManagementService? _diskManagement;
+    private readonly IProcessManager? _processManager;
 
     private bool _isActive;
     private bool _isDiskManagerMode;
@@ -57,7 +58,8 @@ public sealed class PreOsShell : IPreOsHost {
         IBootEnvironmentService? bootEnvironment = null,
         IOsInstallerService? installerService = null,
         BootMenuController? bootMenu = null,
-        IDiskManagementService? diskManagement = null
+        IDiskManagementService? diskManagement = null,
+        IProcessManager? processManager = null
     ) {
         _log = log;
         _timeService = timeService;
@@ -72,6 +74,7 @@ public sealed class PreOsShell : IPreOsHost {
         _installerService = installerService;
         _bootMenu = bootMenu;
         _diskManagement = diskManagement;
+        _processManager = processManager;
     }
 
     /* :: :: Constructors :: END :: */
@@ -314,6 +317,14 @@ public sealed class PreOsShell : IPreOsHost {
                 ExecuteInspectCommand(arguments);
                 break;
 
+            case "run":
+                ExecuteRunCommand(arguments);
+                break;
+
+            case "ps":
+                ExecutePsCommand();
+                break;
+
             case "klog":
                 ExecuteKernelLogCommand(arguments);
                 break;
@@ -373,6 +384,8 @@ public sealed class PreOsShell : IPreOsHost {
         ShellOutput.WriteLine("  wallpaper fps <5..30>                       Set live background target FPS");
         ShellOutput.WriteLine("  display [list | current | set <idx|WxH|auto> | scale <auto|100..200>]  Inspect or configure display");
         ShellOutput.WriteLine("  inspect <path>                              Inspect executable binary header");
+        ShellOutput.WriteLine("  run <path> [args...]                        Execute sandboxed console binary (.wasm)");
+        ShellOutput.WriteLine("  ps                                          List external processes");
         ShellOutput.WriteLine("  klog [count]                                Show recent kernel log entries");
         ShellOutput.WriteLine("  bootinfo                                    Show Live vs Installed boot mode status");
         ShellOutput.WriteLine("  boot [cli|gui|list|drives|switch <id>|default <id|auto>]  Inspect/switch boot targets");
@@ -835,6 +848,53 @@ public sealed class PreOsShell : IPreOsHost {
         ShellOutput.WriteLine($"Handled     : {result.Handled}");
         ShellOutput.WriteLine($"Probe Detail: {probe.DiagnosticMessage}");
         ShellOutput.WriteLine($"Result Msg  : {result.Message}");
+    }
+
+    private void ExecuteRunCommand(string arguments) {
+        if (_processManager is null) {
+            ShellOutput.WriteLine("Process manager is unavailable.");
+            return;
+        }
+        string trimmed = arguments.Trim();
+        if (trimmed.Length == 0) {
+            ShellOutput.WriteLine("Usage: run <path> [args...]");
+            return;
+        }
+
+        string[] tokens = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string path = Unquote(tokens[0]);
+        string[] args = tokens.Length > 1 ? new string[tokens.Length - 1] : Array.Empty<string>();
+        for (int i = 0; i < args.Length; i++) {
+            args[i] = Unquote(tokens[i + 1]);
+        }
+
+        ProcessExecutionResult res = _processManager.Launch(
+            new ProcessStartRequest(path, args, YDirectory.GetCurrentDirectory(), AllowGui: false)
+        );
+        if (!string.IsNullOrEmpty(res.StandardOutput)) {
+            ShellOutput.WriteLine(res.StandardOutput.TrimEnd('\r', '\n'));
+        }
+        if (!string.IsNullOrEmpty(res.StandardError)) {
+            ShellOutput.WriteLine("[STDERR] " + res.StandardError.TrimEnd('\r', '\n'));
+        }
+        ShellOutput.WriteLine($"[PID {res.Process.Pid}] {res.Process.State} (exit={res.Process.ExitCode}, insns={res.Process.InstructionsExecuted})");
+    }
+
+    private void ExecutePsCommand() {
+        if (_processManager is null) {
+            ShellOutput.WriteLine("Process manager is unavailable.");
+            return;
+        }
+        IReadOnlyList<ProcessInfo> procs = _processManager.GetProcesses();
+        if (procs.Count == 0) {
+            ShellOutput.WriteLine("No external processes recorded.");
+            return;
+        }
+        ShellOutput.WriteLine("PID    Kind     State       Exit  Mem(KiB)  Insns     Name");
+        for (int i = 0; i < procs.Count; i++) {
+            ProcessInfo p = procs[i];
+            ShellOutput.WriteLine($"{p.Pid,-6} {p.Kind,-8} {p.State,-11} {p.ExitCode,-5} {p.LinearMemoryBytes / 1024,-9} {p.InstructionsExecuted,-9} {p.Name}");
+        }
     }
 
     private void ExecuteKernelLogCommand(string arguments) {

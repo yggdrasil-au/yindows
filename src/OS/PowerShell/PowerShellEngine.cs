@@ -22,6 +22,7 @@ public sealed class PowerShellEngine : IPowerShellEngine {
     private readonly IWindowManager? _windowManager;
     private readonly IKernelLog _log;
     private readonly IBootEnvironmentService? _bootEnvironment;
+    private readonly IProcessManager? _processManager;
 
     public PowerShellEngine(
         ISystemVolumeService volumes,
@@ -34,7 +35,8 @@ public sealed class PowerShellEngine : IPowerShellEngine {
         IExecutableDispatcher executableDispatcher,
         IWindowManager? windowManager,
         IKernelLog log,
-        IBootEnvironmentService? bootEnvironment = null
+        IBootEnvironmentService? bootEnvironment = null,
+        IProcessManager? processManager = null
     ) {
         _volumes = volumes ?? throw new ArgumentNullException(nameof(volumes));
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
@@ -47,6 +49,7 @@ public sealed class PowerShellEngine : IPowerShellEngine {
         _windowManager = windowManager;
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _bootEnvironment = bootEnvironment;
+        _processManager = processManager;
     }
 
     public string VersionString => EngineVersion;
@@ -70,7 +73,8 @@ public sealed class PowerShellEngine : IPowerShellEngine {
             _executableDispatcher,
             _windowManager,
             _log,
-            _bootEnvironment
+            _bootEnvironment,
+            _processManager
         );
     }
 }

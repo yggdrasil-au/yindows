@@ -107,6 +107,7 @@ public sealed class FileExplorerClient : IWindowClient {
     private readonly IKernelLog? _log;
     private readonly IClipboardService? _clipboard;
     private readonly IContextMenuService? _contextMenu;
+    private readonly IProcessManager? _processManager;
     private readonly List<string> _backStack = new();
     private readonly List<string> _forwardStack = new();
     private readonly List<string> _sidebarDrives = new();
@@ -156,7 +157,8 @@ public sealed class FileExplorerClient : IWindowClient {
         IExecutableDispatcher? executableDispatcher = null,
         IKernelLog? log = null,
         IClipboardService? clipboard = null,
-        IContextMenuService? contextMenu = null
+        IContextMenuService? contextMenu = null,
+        IProcessManager? processManager = null
     ) {
         _volumes = volumes ?? throw new ArgumentNullException(nameof(volumes));
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
@@ -164,6 +166,7 @@ public sealed class FileExplorerClient : IWindowClient {
         _log = log;
         _clipboard = clipboard;
         _contextMenu = contextMenu;
+        _processManager = processManager;
     }
 
     /* :: :: Constructor :: END :: */
@@ -714,16 +717,21 @@ public sealed class FileExplorerClient : IWindowClient {
                 bool isWritable = _currentPath.Length > 0 && !_volumes.IsDriveReadOnly(_currentPath);
                 bool canMutate = isWritable && !item.IsDrive && !ProtectedSystemPaths.IsProtectedSystemFile(item.FullPath);
                 bool canPaste = isWritable && _clipboard is not null && _clipboard.TryGetFiles(out _);
-                _contextMenu.Show(x, y, new ContextMenuItem[] {
-                    new("open", "Open", "Enter", true, false, () => OpenItemAt(_selectedIndex)),
-                    new("sep1", string.Empty, string.Empty, false, true),
-                    new("cut", "Cut", "Ctrl+X", canMutate && !item.IsDirectory && _clipboard is not null, false, () => CopySelectedToClipboard(true)),
-                    new("copy", "Copy", "Ctrl+C", !item.IsDrive && !item.IsDirectory && _clipboard is not null, false, () => CopySelectedToClipboard(false)),
-                    new("paste", "Paste", "Ctrl+V", canPaste, false, () => PasteFromClipboard()),
-                    new("sep2", string.Empty, string.Empty, false, true),
-                    new("rename", "Rename", "F2", canMutate && !item.IsDirectory, false, BeginRenamePrompt),
-                    new("delete", "Delete", "Del", canMutate, false, BeginDeletePrompt),
-                });
+                bool isWasm = !item.IsDrive && !item.IsDirectory && item.Name.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase);
+                List<ContextMenuItem> itemMenu = new();
+                if (isWasm && _processManager is not null) {
+                    itemMenu.Add(new("run_wasm", "Run Executable", "Enter", true, false, () => OpenItemAt(_selectedIndex)));
+                    itemMenu.Add(new("sep0", string.Empty, string.Empty, false, true));
+                }
+                itemMenu.Add(new("open", "Open", "Enter", true, false, () => OpenItemAt(_selectedIndex)));
+                itemMenu.Add(new("sep1", string.Empty, string.Empty, false, true));
+                itemMenu.Add(new("cut", "Cut", "Ctrl+X", canMutate && !item.IsDirectory && _clipboard is not null, false, () => CopySelectedToClipboard(true)));
+                itemMenu.Add(new("copy", "Copy", "Ctrl+C", !item.IsDrive && !item.IsDirectory && _clipboard is not null, false, () => CopySelectedToClipboard(false)));
+                itemMenu.Add(new("paste", "Paste", "Ctrl+V", canPaste, false, () => PasteFromClipboard()));
+                itemMenu.Add(new("sep2", string.Empty, string.Empty, false, true));
+                itemMenu.Add(new("rename", "Rename", "F2", canMutate && !item.IsDirectory, false, BeginRenamePrompt));
+                itemMenu.Add(new("delete", "Delete", "Del", canMutate, false, BeginDeletePrompt));
+                _contextMenu.Show(x, y, itemMenu);
                 return;
             }
         }
@@ -985,6 +993,10 @@ public sealed class FileExplorerClient : IWindowClient {
         if (_executableDispatcher is not null) {
             ExecutionDispatchResult dispatch = _executableDispatcher.Dispatch(entry.FullPath);
             probe = dispatch.ProbeInfo;
+            if (probe.Format == ExecutableFormat.Wasm && probe.IsValidHeader && _processManager is not null) {
+                RunWasmExecutable(entry);
+                return;
+            }
             if (probe.IsValidHeader) {
                 ClosePreview();
                 _statusText = $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})  |  {probe.Format} {probe.TargetArchitecture} ({probe.SubsystemHint})";
@@ -1000,6 +1012,47 @@ public sealed class FileExplorerClient : IWindowClient {
         _statusText = probe is not null
             ? $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})  |  Data file"
             : $"{entry.Name}  ({FormatBytes(entry.SizeBytes)})";
+        _host?.Invalidate();
+    }
+
+    private void RunWasmExecutable(ExplorerEntry entry) {
+        if (_processManager is null) {
+            return;
+        }
+        string workDir = string.IsNullOrWhiteSpace(_currentPath) ? @"C:\" : _currentPath;
+        ProcessExecutionResult res = _processManager.Launch(
+            new ProcessStartRequest(entry.FullPath, Array.Empty<string>(), workDir, AllowGui: true)
+        );
+        if (res.Process.Kind == ProcessKind.Gui && res.Succeeded) {
+            ClosePreview();
+            _statusText = $"Launched GUI app '{entry.Name}' (PID {res.Process.Pid})";
+            _host?.Invalidate();
+            return;
+        }
+
+        _previewOpen = true;
+        _previewTitle = $"{entry.Name} [PID {res.Process.Pid} | {res.Process.State} | exit={res.Process.ExitCode}]";
+        _previewScrollOffset = 0;
+        _previewLines.Clear();
+        _previewLines.Add($"Runtime : WebAssembly 1.0  ({res.Process.InstructionsExecuted} instructions, {res.Process.LinearMemoryBytes / 1024} KiB memory)");
+        _previewLines.Add($"Status  : {res.Process.State}  (ExitCode={res.Process.ExitCode})");
+        _previewLines.Add(string.Empty);
+        if (!string.IsNullOrEmpty(res.StandardOutput)) {
+            _previewLines.Add("--- STDOUT ---");
+            string[] outLines = res.StandardOutput.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+            for (int i = 0; i < outLines.Length; i++) {
+                _previewLines.Add(outLines[i]);
+            }
+        }
+        if (!string.IsNullOrEmpty(res.StandardError)) {
+            _previewLines.Add("--- STDERR ---");
+            string[] errLines = res.StandardError.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+            for (int i = 0; i < errLines.Length; i++) {
+                _previewLines.Add(errLines[i]);
+            }
+        }
+        _controlsDirty = true;
+        _statusText = $"Ran '{entry.Name}' (PID {res.Process.Pid}, {res.Process.State}, exit={res.Process.ExitCode})";
         _host?.Invalidate();
     }
 

@@ -97,6 +97,14 @@ public sealed class BinaryHeaderDetector : IExecutableFormatDetector {
         int len = Math.Min(headerBytes.Length, MaxHeaderBytes);
 
         if (len >= 4
+            && headerBytes[0] == 0x00
+            && headerBytes[1] == 0x61
+            && headerBytes[2] == 0x73
+            && headerBytes[3] == 0x6D) {
+            return InspectWasmHeader(safePath, headerBytes, len);
+        }
+
+        if (len >= 4
             && headerBytes[0] == 0x7F
             && headerBytes[1] == (byte)'E'
             && headerBytes[2] == (byte)'L'
@@ -121,6 +129,40 @@ public sealed class BinaryHeaderDetector : IExecutableFormatDetector {
             "None",
             false,
             "Unrecognized executable format."
+        );
+    }
+
+    private static ExecutableProbeInfo InspectWasmHeader(string safePath, byte[] data, int len) {
+        if (len < 8) {
+            return new ExecutableProbeInfo(
+                safePath,
+                ExecutableFormat.Wasm,
+                "wasm32",
+                "WebAssembly 1.0",
+                false,
+                "Truncated WebAssembly header (< 8 bytes)."
+            );
+        }
+
+        uint version = ReadUInt32Le(data, 4);
+        if (version != 1u) {
+            return new ExecutableProbeInfo(
+                safePath,
+                ExecutableFormat.Wasm,
+                "wasm32",
+                "WebAssembly",
+                false,
+                $"Unsupported WebAssembly version {version} (expected 1)."
+            );
+        }
+
+        return new ExecutableProbeInfo(
+            safePath,
+            ExecutableFormat.Wasm,
+            "wasm32",
+            "WebAssembly 1.0",
+            true,
+            "Valid WebAssembly 1.0 binary module."
         );
     }
 

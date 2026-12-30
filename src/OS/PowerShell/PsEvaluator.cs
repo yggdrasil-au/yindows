@@ -55,7 +55,8 @@ public sealed class PsCmdletContext {
         IWindowManager? windowManager,
         IKernelLog log,
         PsCmdletRegistry cmdletRegistry,
-        IBootEnvironmentService? bootEnvironment = null
+        IBootEnvironmentService? bootEnvironment = null,
+        IProcessManager? processManager = null
     ) {
         Evaluator = evaluator;
         Providers = providers;
@@ -71,6 +72,7 @@ public sealed class PsCmdletContext {
         Log = log;
         CmdletRegistry = cmdletRegistry;
         BootEnvironment = bootEnvironment;
+        ProcessManager = processManager;
     }
 
     public PsEvaluator Evaluator { get; }
@@ -87,6 +89,7 @@ public sealed class PsCmdletContext {
     public IKernelLog Log { get; }
     public PsCmdletRegistry CmdletRegistry { get; }
     public IBootEnvironmentService? BootEnvironment { get; }
+    public IProcessManager? ProcessManager { get; }
 
     public string CurrentLocation {
         get => Evaluator.CurrentLocation;
@@ -137,7 +140,8 @@ public sealed class PsEvaluator {
         IKernelLog log,
         string versionString,
         string initialLocation,
-        IBootEnvironmentService? bootEnvironment = null
+        IBootEnvironmentService? bootEnvironment = null,
+        IProcessManager? processManager = null
     ) {
         _cmdlets = PsBuiltInCmdlets.CreateRegistry();
         CurrentLocation = initialLocation;
@@ -155,7 +159,8 @@ public sealed class PsEvaluator {
             windowManager,
             log,
             _cmdlets,
-            bootEnvironment
+            bootEnvironment,
+            processManager
         );
 
         _variables["true"] = true;
@@ -401,12 +406,65 @@ public sealed class PsEvaluator {
         }
 
         if (!_cmdlets.TryResolve(invokedName, out PsCmdletDefinition? def) || def is null) {
+            if (TryExecuteDirectPath(invokedName, positional, out List<PsObject> directOut)) {
+                return directOut;
+            }
             _context.WriteError($"The term '{invokedName}' is not recognized as the name of a cmdlet or alias. Run 'Get-Command' for available cmdlets.");
             return new List<PsObject>();
         }
 
         PsCmdletInvocation invocation = new(invokedName, pipelineInput, named, switches, positional);
         return def.Handler(_context, invocation);
+    }
+
+    private bool TryExecuteDirectPath(string invokedName, List<object?> positional, out List<PsObject> output) {
+        output = new List<PsObject>();
+        if (_context.ProcessManager is null) {
+            return false;
+        }
+        if (!_context.Providers.TryResolvePath(CurrentLocation, invokedName, out PsResolvedPath target, out _)
+            || target.Provider != PsProviderKind.FileSystem
+            || !_context.FileSystem.FileExists(target.DisplayPath)) {
+            return false;
+        }
+
+        ExecutableProbeInfo probe = _context.ExecutableDispatcher.Inspect(target.DisplayPath);
+        if (probe.Format != ExecutableFormat.Wasm) {
+            return false;
+        }
+
+        string[] args = new string[positional.Count];
+        for (int i = 0; i < positional.Count; i++) {
+            args[i] = PsValueConverter.ToDisplayString(positional[i]);
+        }
+
+        ProcessExecutionResult res = _context.ProcessManager.Launch(
+            new ProcessStartRequest(target.DisplayPath, args, CurrentLocation, AllowGui: _context.WindowManager is not null)
+        );
+        EmitProcessResult(_context, res);
+        _variables["LASTEXITCODE"] = (long)res.Process.ExitCode;
+        return true;
+    }
+
+    internal static void EmitProcessResult(PsCmdletContext ctx, ProcessExecutionResult res) {
+        if (!string.IsNullOrEmpty(res.StandardOutput)) {
+            string[] lines = res.StandardOutput.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+            for (int i = 0; i < lines.Length; i++) {
+                ctx.WriteImmediate(lines[i], PsStreamKind.Output);
+            }
+        }
+        if (!string.IsNullOrEmpty(res.StandardError)) {
+            string[] errLines = res.StandardError.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+            for (int i = 0; i < errLines.Length; i++) {
+                ctx.WriteImmediate(errLines[i], PsStreamKind.Error);
+            }
+        }
+        if (res.Process.Kind == ProcessKind.Gui && res.Succeeded) {
+            ctx.WriteImmediate(res.DiagnosticMessage, PsStreamKind.Accent);
+        }
+        if (!res.Succeeded) {
+            ctx.WriteError($"Process exited with status {res.Process.State} (code {res.Process.ExitCode}).");
+        }
     }
 
     private object? EvaluateExpression(PsExpressionAst expr) {

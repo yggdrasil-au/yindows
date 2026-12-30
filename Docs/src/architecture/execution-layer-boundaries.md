@@ -16,9 +16,10 @@ YggdrasilOS adopts Windows conventions (drive letters, `C:\Windows\...`, `OsRegi
         +------------+------------+
         v                         v
 IExecutableFormatDetector    IOsPersonality[]
-  (BinaryHeaderDetector)       - WindowsPePersonality
-                               - LinuxElfPersonality
-                               - YggdrasilNativePersonality
+  (BinaryHeaderDetector)       - WasmPersonality (Implemented — Phase 3 Wave 1)
+                               - WindowsPePersonality (Stub)
+                               - LinuxElfPersonality (Stub)
+                               - YggdrasilNativePersonality (Stub)
 ```
 
 - **No speculative Ring-3 abstractions**: Phase 1 explicitly avoids fake syscall tables, virtual address-space structs, or process schedulers before hardware MMU support exists.

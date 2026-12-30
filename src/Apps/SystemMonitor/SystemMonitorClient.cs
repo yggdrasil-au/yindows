@@ -14,6 +14,7 @@ public enum SystemMonitorTab {
     Windows = 1,
     Storage = 2,
     KernelLog = 3,
+    Processes = 4,
 }
 
 public sealed class SystemMonitorClient : IWindowClient {
@@ -59,6 +60,9 @@ public sealed class SystemMonitorClient : IWindowClient {
         LogToggleAutoFollow,
         LogScrollUp,
         LogScrollDown,
+        SelectProcess,
+        KillProcess,
+        ClearExitedProcesses,
     }
 
     private readonly record struct UiActionButton(UiRect Rect, ActionKind Kind, int Index);
@@ -75,6 +79,7 @@ public sealed class SystemMonitorClient : IWindowClient {
     private readonly IRegistryService _registry;
     private readonly IWindowManager _windowManager;
     private readonly IBootEnvironmentService? _bootEnvironment;
+    private readonly IProcessManager? _processManager;
     private readonly List<UiActionButton> _buttons = new();
 
     private IWindowHost? _host;
@@ -90,6 +95,9 @@ public sealed class SystemMonitorClient : IWindowClient {
     private int _windowsPageIndex;
     private int _windowsVisibleCount = 6;
     private int _lastWindowCount = -1;
+    private int _selectedProcessIndex;
+    private int _lastProcessCount = -1;
+    private string _processStatusMsg = string.Empty;
 
     private LogLevel? _minimumLogLevel;
     private bool _autoFollowLog = true;
@@ -108,7 +116,8 @@ public sealed class SystemMonitorClient : IWindowClient {
         ISessionManager sessionManager,
         IRegistryService registry,
         IWindowManager windowManager,
-        IBootEnvironmentService? bootEnvironment = null
+        IBootEnvironmentService? bootEnvironment = null,
+        IProcessManager? processManager = null
     ) {
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
         _log = log ?? throw new ArgumentNullException(nameof(log));
@@ -118,6 +127,7 @@ public sealed class SystemMonitorClient : IWindowClient {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _bootEnvironment = bootEnvironment;
+        _processManager = processManager;
     }
 
     /* :: :: Constructor :: END :: */
@@ -263,6 +273,9 @@ public sealed class SystemMonitorClient : IWindowClient {
                 case SystemMonitorTab.KernelLog:
                     RenderKernelLogTab(compositor, contentRect);
                     break;
+                case SystemMonitorTab.Processes:
+                    RenderProcessesTab(compositor, contentRect);
+                    break;
             }
         } finally {
             compositor.SetClipRect(clientBounds);
@@ -361,7 +374,7 @@ public sealed class SystemMonitorClient : IWindowClient {
             TextPrimaryArgb
         );
 
-        string[] labels = { "Overview", "Windows", "Storage", "Kernel Log" };
+        string[] labels = { "Overview", "Windows", "Storage", "Kernel Log", "Processes" };
         for (int index = 0; index < _buttons.Count; index++) {
             UiActionButton btn = _buttons[index];
             if (btn.Kind != ActionKind.NavTab) {
@@ -783,7 +796,7 @@ public sealed class SystemMonitorClient : IWindowClient {
         int navY = _clientBounds.Y + s(48);
         int navH = s(36);
         int navGap = s(4);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             _buttons.Add(new UiActionButton(
                 new UiRect(_clientBounds.X + navPad, navY + i * (navH + navGap), Math.Max(20, sidebarWidth - navPad * 2), navH),
                 ActionKind.NavTab,
@@ -865,6 +878,32 @@ public sealed class SystemMonitorClient : IWindowClient {
                 },
                 splitRightAfterIndex: 4
             );
+        } else if (_activeTab == SystemMonitorTab.Processes && _processManager is not null) {
+            IReadOnlyList<ProcessInfo> procs = _processManager.GetProcesses();
+            _lastProcessCount = procs.Count;
+            int rowY = content.Y + s(82);
+            int rowH = s(30);
+            int rowGap = s(4);
+            int btnH = s(32);
+            int btnY = content.Bottom - pad - btnH;
+            int maxRows = Math.Clamp((btnY - s(24) - rowY) / (rowH + rowGap), 1, 10);
+            if (procs.Count > 0 && _selectedProcessIndex >= procs.Count) {
+                _selectedProcessIndex = procs.Count - 1;
+            }
+            for (int i = 0; i < Math.Min(procs.Count, maxRows); i++) {
+                _buttons.Add(new UiActionButton(new UiRect(content.X + pad, rowY + i * (rowH + rowGap), contentW, rowH), ActionKind.SelectProcess, i));
+            }
+            AddResponsiveRow(
+                content.X + pad,
+                btnY,
+                contentW,
+                btnH,
+                gap,
+                new[] {
+                    (ActionKind.KillProcess, s(124)),
+                    (ActionKind.ClearExitedProcesses, s(124)),
+                }
+            );
         }
     }
 
@@ -937,6 +976,95 @@ public sealed class SystemMonitorClient : IWindowClient {
             case ActionKind.LogScrollDown:
                 ScrollLog(Math.Max(1, _logVisibleLines / 2));
                 break;
+            case ActionKind.SelectProcess:
+                _selectedProcessIndex = button.Index;
+                _host?.Invalidate();
+                break;
+            case ActionKind.KillProcess:
+                if (_processManager is not null) {
+                    IReadOnlyList<ProcessInfo> procs = _processManager.GetProcesses();
+                    if (_selectedProcessIndex >= 0 && _selectedProcessIndex < procs.Count) {
+                        _processManager.KillProcess(procs[_selectedProcessIndex].Pid, out string msg);
+                        _processStatusMsg = msg;
+                        RebuildButtons();
+                        _host?.Invalidate();
+                    }
+                }
+                break;
+            case ActionKind.ClearExitedProcesses:
+                if (_processManager is not null) {
+                    _processManager.ClearExitedProcesses();
+                    _selectedProcessIndex = 0;
+                    _processStatusMsg = "Cleared exited processes.";
+                    RebuildButtons();
+                    _host?.Invalidate();
+                }
+                break;
+        }
+    }
+
+    private void RenderProcessesTab(ICompositor compositor, UiRect contentRect) {
+        int pad = compositor.Scale(18);
+        int titleFont = compositor.ScaleFont(20);
+        int bodyFont = compositor.ScaleFont(13);
+        int subFont = compositor.ScaleFont(12);
+
+        int y = contentRect.Y + pad;
+        compositor.DrawText("External Processes", contentRect.X + pad, y, titleFont, TextPrimaryArgb);
+        y += compositor.MeasureTextHeight(titleFont) + compositor.Scale(6);
+
+        if (_processManager is null) {
+            compositor.DrawText("Process manager unavailable.", contentRect.X + pad, y, bodyFont, TextSecondaryArgb);
+            return;
+        }
+
+        IReadOnlyList<ProcessInfo> procs = _processManager.GetProcesses();
+        if (procs.Count != _lastProcessCount) {
+            RebuildButtons();
+        }
+        compositor.DrawText($"{procs.Count} process(es) tracked  |  WebAssembly 1.0 sandboxed runtime", contentRect.X + pad, y, subFont, TextSecondaryArgb);
+
+        if (procs.Count == 0) {
+            compositor.DrawText(
+                @"Run a .wasm executable from PowerShell ('run C:\Yindows\Samples\hello.wasm') or File Explorer.",
+                contentRect.X + pad,
+                contentRect.Y + compositor.Scale(88),
+                bodyFont,
+                TextMutedArgb
+            );
+        }
+
+        bool hasRunningSelected = false;
+        for (int index = 0; index < _buttons.Count; index++) {
+            UiActionButton btn = _buttons[index];
+            bool isHovered = _hoveredButtonIndex == index;
+            if (btn.Kind == ActionKind.SelectProcess && btn.Index >= 0 && btn.Index < procs.Count) {
+                ProcessInfo p = procs[btn.Index];
+                bool isSel = btn.Index == _selectedProcessIndex;
+                if (isSel && p.State == ProcessState.Running) {
+                    hasRunningSelected = true;
+                }
+                uint fill = isSel ? ItemSelectedArgb : isHovered ? ItemHoverArgb : ItemSurfaceArgb;
+                compositor.FillRect(btn.Rect, fill);
+                compositor.DrawRectOutline(btn.Rect, isSel ? AccentArgb : BorderArgb, 1);
+                string rowText = $"PID {p.Pid,-4}  {p.Name,-14}  {p.Kind,-7}  {p.State,-10}  exit={p.ExitCode,-3}  {p.LinearMemoryBytes / 1024} KiB  {p.InstructionsExecuted} insns";
+                int ty = btn.Rect.Y + Math.Max(0, (btn.Rect.Height - compositor.MeasureTextHeight(subFont)) / 2);
+                compositor.DrawText(ClipText(compositor, rowText, subFont, Math.Max(20, btn.Rect.Width - 16)), btn.Rect.X + 8, ty, subFont, TextPrimaryArgb);
+            } else if (btn.Kind == ActionKind.KillProcess) {
+                DrawActionButton(compositor, btn.Rect, "Kill Process", bodyFont, isHovered, false, hasRunningSelected ? DangerAccentArgb : ItemSurfaceArgb);
+            } else if (btn.Kind == ActionKind.ClearExitedProcesses) {
+                DrawActionButton(compositor, btn.Rect, "Clear Exited", bodyFont, isHovered, false);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(_processStatusMsg)) {
+            compositor.DrawText(
+                ClipText(compositor, _processStatusMsg, subFont, Math.Max(20, contentRect.Width - pad * 2)),
+                contentRect.X + pad,
+                contentRect.Bottom - pad - compositor.Scale(52),
+                subFont,
+                LevelInfoArgb
+            );
         }
     }
 

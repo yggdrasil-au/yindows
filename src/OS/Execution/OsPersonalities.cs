@@ -132,6 +132,48 @@ public sealed class YggdrasilNativePersonality : IOsPersonality {
     }
 }
 
+public sealed class WasmPersonality : IOsPersonality {
+    public string Name => "WebAssembly (WASM)";
+
+    public bool CanHandle(ExecutableFormat format) {
+        return format == ExecutableFormat.Wasm;
+    }
+
+    public ExecutionDispatchResult Dispatch(ExecutableProbeInfo probeInfo) {
+        if (probeInfo is null) {
+            throw new ArgumentNullException(nameof(probeInfo));
+        }
+
+        if (!CanHandle(probeInfo.Format)) {
+            return new ExecutionDispatchResult(
+                false,
+                Name,
+                ExecutionStatus.UnsupportedFormat,
+                probeInfo,
+                $"WebAssembly personality does not handle {probeInfo.Format}."
+            );
+        }
+
+        if (!probeInfo.IsValidHeader) {
+            return new ExecutionDispatchResult(
+                true,
+                Name,
+                ExecutionStatus.InvalidImage,
+                probeInfo,
+                $"Rejected invalid WASM binary: {probeInfo.DiagnosticMessage}"
+            );
+        }
+
+        return new ExecutionDispatchResult(
+            true,
+            Name,
+            ExecutionStatus.Executed,
+            probeInfo,
+            $"Executable WebAssembly 1.0 module ({probeInfo.TargetArchitecture}). Launch via 'run <path>', Start-Process, or File Explorer."
+        );
+    }
+}
+
 public sealed class ExecutableDispatcher : IExecutableDispatcher {
     private const string LogSource = "ExecDispatcher";
 
@@ -146,6 +188,7 @@ public sealed class ExecutableDispatcher : IExecutableDispatcher {
     ) {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _personalities = personalities ?? new IOsPersonality[] {
+            new WasmPersonality(),
             new WindowsPePersonality(),
             new LinuxElfPersonality(),
             new YggdrasilNativePersonality(),
