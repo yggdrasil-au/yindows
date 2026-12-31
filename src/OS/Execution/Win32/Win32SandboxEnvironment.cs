@@ -6,354 +6,403 @@ using System.Text;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
+using yggdrasilKernel.OS.Execution.X64;
 
 namespace yggdrasilKernel.OS.Execution.Win32;
+
+public sealed class Win32PipeBuffer {
+    public List<byte> Data { get; } = new();
+}
+
+public sealed class Win32FileMapping {
+    public Win32FileMapping(string? hostPath, int size) {
+        HostPath = hostPath;
+        Size = Math.Max(4096, size);
+    }
+
+    public string? HostPath { get; }
+    public int Size { get; }
+    public ulong MappedVa { get; set; }
+}
+
+public sealed class OpenWin32File {
+    public OpenWin32File(string hostPath, bool canRead, bool canWrite, Win32PipeBuffer? pipe = null) {
+        HostPath = hostPath;
+        CanRead = canRead;
+        CanWrite = canWrite;
+        Pipe = pipe;
+    }
+
+    public string HostPath { get; }
+    public bool CanRead { get; }
+    public bool CanWrite { get; }
+    public int Position { get; set; }
+    public bool IsEof { get; set; }
+    public Win32PipeBuffer? Pipe { get; }
+}
+
+public sealed class Win32FindEntry {
+    public Win32FindEntry(string name, bool isDirectory, long sizeBytes) {
+        Name = name;
+        IsDirectory = isDirectory;
+        SizeBytes = sizeBytes;
+    }
+
+    public string Name { get; }
+    public bool IsDirectory { get; }
+    public long SizeBytes { get; }
+}
+
+public sealed class Win32FindHandle {
+    public Win32FindHandle(List<Win32FindEntry> entries) {
+        Entries = entries;
+    }
+
+    public List<Win32FindEntry> Entries { get; }
+    public int Cursor { get; set; }
+}
+
+public sealed class Win32WindowState {
+    public Win32WindowState(ulong hwnd, string title, int width, int height, ulong wndProc, Win32AppWindowClient? client) {
+        Hwnd = hwnd;
+        Title = title;
+        Width = width;
+        Height = height;
+        WndProc = wndProc;
+        Client = client;
+    }
+
+    public ulong Hwnd { get; }
+    public string Title { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public ulong WndProc { get; }
+    public Win32AppWindowClient? Client { get; }
+    public bool PaintedOnce { get; set; }
+}
 
 /// <summary>
 /// Compatibility sandbox for a single Windows PE32+ (x86-64) process.
 /// Redirects all filesystem accesses into C:\Yindows\Compat\Windows\&lt;SandboxId&gt;\drive_c\,
-/// enforces MS x64 ABI calling convention, and exposes essential kernel32/user32 APIs.
+/// isolates Registry writes in C:\Yindows\Compat\Windows\&lt;SandboxId&gt;\reg\sandbox.reg,
+/// and dispatches a broad surface of kernel32/kernelbase/ntdll/advapi32/bcrypt/user32/gdi32/crt APIs.
 /// </summary>
-public sealed class Win32SandboxEnvironment {
+public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
     public const ulong StdInputHandle = unchecked((ulong)(-10L));
     public const ulong StdOutputHandle = unchecked((ulong)(-11L));
     public const ulong StdErrorHandle = unchecked((ulong)(-12L));
     public const ulong InvalidHandleValue = unchecked((ulong)(-1L));
+    public const ulong PseudoCurrentProcess = unchecked((ulong)(-1L));
+    public const ulong PseudoCurrentThread = unchecked((ulong)(-2L));
 
-    private const uint GenericRead = 0x8000_0000u;
-    private const uint GenericWrite = 0x4000_0000u;
-    private const uint CreateAlways = 2u;
-    private const uint OpenExisting = 3u;
-    private const uint OpenAlways = 4u;
-    private const uint TruncateExisting = 5u;
-    private const int MaxStdioBytes = 64 * 1024;
-    private const int MaxFileBytes = 512 * 1024;
+    public const uint GenericRead = 0x8000_0000u;
+    public const uint GenericWrite = 0x4000_0000u;
+    public const uint CreateNew = 1u;
+    public const uint CreateAlways = 2u;
+    public const uint OpenExisting = 3u;
+    public const uint OpenAlways = 4u;
+    public const uint TruncateExisting = 5u;
 
-    private sealed class OpenWin32File {
-        public OpenWin32File(string hostPath, bool canRead, bool canWrite) {
-            HostPath = hostPath;
-            CanRead = canRead;
-            CanWrite = canWrite;
-        }
-        public string HostPath { get; }
-        public bool CanRead { get; }
-        public bool CanWrite { get; }
-        public int Position { get; set; }
-    }
+    public const int MaxStdioBytes = 64 * 1024;
+    public const int MaxFileBytes = 512 * 1024;
 
     private readonly int _pid;
     private readonly string _sandboxId;
     private readonly string _sandboxRoot;
     private readonly string _driveCRoot;
     private readonly string _commandLine;
-    private readonly Win32VirtualMemory _memory;
+    private readonly string _appFileName;
+    private readonly X64VirtualMemory _memory;
+    private readonly Pe32PlusImage? _image;
     private readonly IFileSystemService _fileSystem;
     private readonly ISystemVolumeService _volumes;
     private readonly IClock _clock;
     private readonly IWindowManager? _windowManager;
     private readonly bool _allowGui;
     private readonly Action<ProcessState, int, string>? _onGuiClosed;
+    private readonly Win32SandboxRegistry _registry;
 
     private readonly StringBuilder _stdout = new();
     private readonly StringBuilder _stderr = new();
     private readonly Dictionary<ulong, OpenWin32File> _handles = new();
+    private readonly Dictionary<ulong, Win32FileMapping> _mappings = new();
+    private readonly Dictionary<ulong, OpenWin32File> _crtFiles = new();
+    private readonly Dictionary<ulong, Win32FindHandle> _findHandles = new();
+    private readonly HashSet<ulong> _syncHandles = new();
+    private readonly Dictionary<ulong, string> _loadedModules = new();
+    private readonly Dictionary<string, string> _env = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ulong> _windowClasses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<ulong, Win32WindowState> _windows = new();
+    private readonly Dictionary<ulong, uint> _brushes = new();
+    private readonly ulong[] _tlsSlots = new ulong[64];
+    private readonly bool[] _tlsUsed = new bool[64];
+
     private ulong _nextHandle = 0x100UL;
+    private ulong _nextFindHandle = 0x2000UL;
+    private ulong _nextSyncHandle = 0x3000UL;
+    private ulong _nextModuleBase = 0x1_8000_0000UL;
+    private ulong _nextHwnd = 0x10_0000UL;
+    private ulong _nextBrush = 0x20_0000UL;
     private uint _lastError;
-    private ulong _commandLineVa;
+    private uint _consoleMode = 0x0007u;
+    private uint _rngState = 0x1357_2468u;
+    private ulong _stdinHandle = StdInputHandle;
+    private ulong _stdoutHandle = StdOutputHandle;
+    private ulong _stderrHandle = StdErrorHandle;
+    private ulong _commandLineVaA;
+    private ulong _commandLineVaW;
+    private ulong _envBlockVaA;
+    private ulong _envBlockVaW;
+    private ulong _iobArrayVa;
+    private ulong _argcVa;
+    private ulong _argvVa;
+    private ulong _crtErrnoVa;
+    private ulong _nextMapHandle = 0x5000UL;
+    private uint _threadLocale = 0x0409u;
+    private string _currentDir = @"C:\";
+    private uint _textColorArgb = 0xFFFFFFFFu;
+    private uint _bkColorArgb = 0xFF1F232Bu;
+    private bool _transparentBk = true;
     private readonly ulong _startTickMs;
+    private X64CpuEmulator? _cpu;
 
     public Win32SandboxEnvironment(
         int pid,
         string appName,
         string commandLine,
-        Win32VirtualMemory memory,
+        X64VirtualMemory memory,
         IFileSystemService fileSystem,
         ISystemVolumeService volumes,
         IClock clock,
         IWindowManager? windowManager = null,
         bool allowGui = true,
-        Action<ProcessState, int, string>? onGuiClosed = null
+        Action<ProcessState, int, string>? onGuiClosed = null,
+        Pe32PlusImage? image = null
     ) {
         _pid = pid;
-        _sandboxId = SanitizeSandboxId(appName);
+        _appFileName = string.IsNullOrWhiteSpace(appName) ? "app.exe" : appName;
+        _sandboxId = SanitizeSandboxId(_appFileName);
         _sandboxRoot = $@"C:\Yindows\Compat\Windows\{_sandboxId}\";
         _driveCRoot = $@"C:\Yindows\Compat\Windows\{_sandboxId}\drive_c\";
         _commandLine = commandLine ?? string.Empty;
         _memory = memory ?? throw new ArgumentNullException(nameof(memory));
+        _image = image;
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         _volumes = volumes ?? throw new ArgumentNullException(nameof(volumes));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
         _windowManager = windowManager;
         _allowGui = allowGui;
         _onGuiClosed = onGuiClosed;
+        _registry = new Win32SandboxRegistry(_sandboxRoot, fileSystem, volumes);
         _startTickMs = GetCurrentEpochMs();
+        _rngState = unchecked((uint)(_startTickMs ^ (ulong)(pid * 2654435761L)));
+
+        SeedDefaultEnvironment();
+        if (_image is not null) {
+            _loadedModules[_image.ImageBase] = _appFileName;
+        }
     }
+
+    internal int Pid => _pid;
+    internal string AppFileName => _appFileName;
+    internal string CommandLine => _commandLine;
+    internal X64VirtualMemory Memory => _memory;
+    internal Pe32PlusImage? Image => _image;
+    internal IFileSystemService FileSystem => _fileSystem;
+    internal ISystemVolumeService Volumes => _volumes;
+    internal IClock Clock => _clock;
+    internal IWindowManager? WindowManager => _windowManager;
+    internal bool AllowGui => _allowGui;
+    internal Win32SandboxRegistry Registry => _registry;
+    internal Dictionary<ulong, OpenWin32File> Handles => _handles;
+    internal Dictionary<ulong, Win32FileMapping> Mappings => _mappings;
+    internal Dictionary<ulong, OpenWin32File> CrtFiles => _crtFiles;
+    internal Dictionary<ulong, Win32FindHandle> FindHandles => _findHandles;
+    internal HashSet<ulong> SyncHandles => _syncHandles;
+    internal Dictionary<ulong, string> LoadedModules => _loadedModules;
+    internal Dictionary<string, string> Env => _env;
+    internal Dictionary<string, ulong> WindowClasses => _windowClasses;
+    internal Dictionary<ulong, Win32WindowState> Windows => _windows;
+    internal Dictionary<ulong, uint> Brushes => _brushes;
+    internal ulong[] TlsSlots => _tlsSlots;
+    internal bool[] TlsUsed => _tlsUsed;
+    internal ulong StartTickMs => _startTickMs;
+    internal uint LastError { get => _lastError; set => _lastError = value; }
+    internal uint ConsoleMode { get => _consoleMode; set => _consoleMode = value; }
+    internal ulong StdinHandle { get => _stdinHandle; set => _stdinHandle = value; }
+    internal ulong StdoutHandle { get => _stdoutHandle; set => _stdoutHandle = value; }
+    internal ulong StderrHandle { get => _stderrHandle; set => _stderrHandle = value; }
+    internal string CurrentDir { get => _currentDir; set => _currentDir = value; }
+    internal uint TextColorArgb { get => _textColorArgb; set => _textColorArgb = value; }
+    internal uint BkColorArgb { get => _bkColorArgb; set => _bkColorArgb = value; }
+    internal bool TransparentBk { get => _transparentBk; set => _transparentBk = value; }
+    internal X64CpuEmulator? Cpu => _cpu;
+    internal ulong CommandLineVaA { get => _commandLineVaA; set => _commandLineVaA = value; }
+    internal ulong CommandLineVaW { get => _commandLineVaW; set => _commandLineVaW = value; }
+    internal ulong EnvBlockVaA { get => _envBlockVaA; set => _envBlockVaA = value; }
+    internal ulong EnvBlockVaW { get => _envBlockVaW; set => _envBlockVaW = value; }
+    internal ulong IobArrayVa { get => _iobArrayVa; set => _iobArrayVa = value; }
+    internal ulong ArgcVa { get => _argcVa; set => _argcVa = value; }
+    internal ulong ArgvVa { get => _argvVa; set => _argvVa = value; }
+    internal ulong CrtErrnoVa { get => _crtErrnoVa; set => _crtErrnoVa = value; }
+    internal uint ThreadLocale { get => _threadLocale; set => _threadLocale = value; }
 
     public string SandboxId => _sandboxId;
     public string SandboxRoot => _sandboxRoot;
     public string DriveCRoot => _driveCRoot;
     public string StandardOutput => _stdout.ToString();
     public string StandardError => _stderr.ToString();
-    public int? OpenedWindowId { get; private set; }
+    public int? OpenedWindowId { get; internal set; }
+
+    public void AttachCpu(X64CpuEmulator cpu) {
+        _cpu = cpu;
+    }
+
+    internal void NotifyGuiClosed(ProcessState state, int code, string message) {
+        _onGuiClosed?.Invoke(state, code, message);
+    }
+
+    internal ulong AllocFileHandle(OpenWin32File file) {
+        ulong h = _nextHandle++;
+        _handles[h] = file;
+        return h;
+    }
+
+    internal ulong AllocMappingHandle(Win32FileMapping mapping) {
+        ulong h = _nextMapHandle++;
+        _mappings[h] = mapping;
+        return h;
+    }
+
+    internal ulong AllocFindHandle(Win32FindHandle handle) {
+        ulong h = _nextFindHandle++;
+        _findHandles[h] = handle;
+        return h;
+    }
+
+    internal ulong AllocSyncHandle() {
+        ulong h = _nextSyncHandle++;
+        _syncHandles.Add(h);
+        return h;
+    }
+
+    internal ulong AllocModuleHandle(string moduleName) {
+        foreach (KeyValuePair<ulong, string> kv in _loadedModules) {
+            if (string.Equals(kv.Value, moduleName, StringComparison.OrdinalIgnoreCase)) {
+                return kv.Key;
+            }
+        }
+        ulong baseVa = _nextModuleBase;
+        _nextModuleBase += 0x10_0000UL;
+        _loadedModules[baseVa] = moduleName;
+        return baseVa;
+    }
+
+    internal ulong AllocHwnd() => _nextHwnd++;
+
+    internal ulong AllocBrush(uint argb) {
+        ulong h = _nextBrush++;
+        _brushes[h] = argb;
+        return h;
+    }
+
+    internal uint NextRandomU32() {
+        uint x = _rngState;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        _rngState = x == 0 ? 0x1357_2468u : x;
+        return _rngState;
+    }
+
+    internal void SeedRng(uint seed) {
+        _rngState = seed == 0 ? 1u : seed;
+    }
+
+    internal void AppendStdout(string text) => AppendCapped(_stdout, text);
+    internal void AppendStderr(string text) => AppendCapped(_stderr, text);
+
+    public ulong HandleThunkCall(ulong thunkVa, ulong[] regs, ulong rsp) {
+        if (_image is null || !_image.ImportThunks.TryGetValue(thunkVa, out (string Dll, string Func) target)) {
+            throw new Win32TrapException($"Invalid import thunk call at 0x{thunkVa:X16}.");
+        }
+        return InvokeImport(target.Dll, target.Func, regs, rsp);
+    }
+
+    public long HandleSyscall(ulong[] regs) {
+        throw new Win32TrapException($"Direct SYSCALL (0x{regs[0]:X}) is not supported in Win32 mode.");
+    }
 
     public ulong InvokeImport(string dllName, string funcName, ulong[] regs, ulong rsp) {
-        ulong a1 = regs[1];  // RCX
-        ulong a2 = regs[2];  // RDX
-        ulong a3 = regs[8];  // R8
-        ulong a4 = regs[9];  // R9
+        ulong a1 = regs[1];
+        ulong a2 = regs[2];
+        ulong a3 = regs[8];
+        ulong a4 = regs[9];
         ulong a5 = SafeReadStackArg(rsp, 0x28);
         ulong a6 = SafeReadStackArg(rsp, 0x30);
         ulong a7 = SafeReadStackArg(rsp, 0x38);
+        ulong a8 = SafeReadStackArg(rsp, 0x40);
+        ulong a9 = SafeReadStackArg(rsp, 0x48);
 
         string dll = dllName.ToLowerInvariant();
-        if (dll.StartsWith("kernel32", StringComparison.Ordinal) || dll.StartsWith("kernelbase", StringComparison.Ordinal)) {
-            return InvokeKernel32(funcName, a1, a2, a3, a4, a5, a6, a7);
+        if (dll.StartsWith("ntdll", StringComparison.Ordinal)) {
+            return Win32NtApi.Invoke(this, funcName, a1, a2, a3, a4, a5, a6, a7);
         }
-        if (dll.StartsWith("user32", StringComparison.Ordinal)) {
-            return InvokeUser32(funcName, a1, a2, a3, a4);
+        if (dll.StartsWith("kernel32", StringComparison.Ordinal)
+            || dll.StartsWith("kernelbase", StringComparison.Ordinal)
+            || dll.StartsWith("api-ms-win-core-registry", StringComparison.Ordinal)
+            || dll.StartsWith("api-ms-win-security", StringComparison.Ordinal)) {
+            if (dll.StartsWith("api-ms-win-core-registry", StringComparison.Ordinal)
+                || dll.StartsWith("api-ms-win-security", StringComparison.Ordinal)) {
+                return Win32UserAdvapiCrtApi.InvokeAdvapiOrBcrypt(this, funcName, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+            }
+            return Win32Kernel32Api.Invoke(this, funcName, a1, a2, a3, a4, a5, a6, a7);
+        }
+        if (dll.StartsWith("api-ms-win-core-", StringComparison.Ordinal)) {
+            return Win32Kernel32Api.Invoke(this, funcName, a1, a2, a3, a4, a5, a6, a7);
+        }
+        if (dll.StartsWith("advapi32", StringComparison.Ordinal) || dll.StartsWith("bcrypt", StringComparison.Ordinal)) {
+            return Win32UserAdvapiCrtApi.InvokeAdvapiOrBcrypt(this, funcName, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+        }
+        if (dll.StartsWith("shlwapi", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokeShlwapi(this, funcName, a1, a2, a3, a4);
+        }
+        if (dll.StartsWith("shell32", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokeShell32(this, funcName, a1, a2, a3, a4, a5);
+        }
+        if (dll.StartsWith("winmm", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokeWinmm(this, funcName, a1, a2);
+        }
+        if (dll.StartsWith("ole32", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokeOle32(this, funcName, a1, a2);
+        }
+        if (dll.StartsWith("version", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokeVersion(this, funcName, a1, a2, a3, a4);
+        }
+        if (dll.StartsWith("psapi", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokePsapi(this, funcName, a1, a2, a3);
+        }
+        if (dll.StartsWith("ws2_32", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokeWs2_32(this, funcName, a1, a2, a3);
+        }
+        if (dll.StartsWith("uxtheme", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokeUxTheme(funcName);
+        }
+        if (dll.StartsWith("iphlpapi", StringComparison.Ordinal)) {
+            return Win32ExtraApi.InvokeIpHlpApi(funcName);
+        }
+        if (dll.StartsWith("user32", StringComparison.Ordinal)
+            || dll.StartsWith("gdi32", StringComparison.Ordinal)) {
+            return Win32UserAdvapiCrtApi.InvokeUserOrGdi(this, funcName, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+        }
+        if (dll.StartsWith("msvcrt", StringComparison.Ordinal)
+            || dll.StartsWith("ucrtbase", StringComparison.Ordinal)
+            || dll.StartsWith("vcruntime", StringComparison.Ordinal)
+            || dll.StartsWith("api-ms-win-crt-", StringComparison.Ordinal)) {
+            return Win32UserAdvapiCrtApi.InvokeCrt(this, funcName, a1, a2, a3, a4, a5, a6, a7);
         }
 
         throw new Win32TrapException($"Unsupported Win32 import '{dllName}!{funcName}'.");
-    }
-
-    private ulong InvokeKernel32(string fn, ulong a1, ulong a2, ulong a3, ulong a4, ulong a5, ulong a6, ulong a7) {
-        switch (fn) {
-            case "GetStdHandle": {
-                int kind = unchecked((int)a1);
-                return kind switch {
-                    -10 => StdInputHandle,
-                    -11 => StdOutputHandle,
-                    -12 => StdErrorHandle,
-                    _ => InvalidHandleValue,
-                };
-            }
-
-            case "WriteFile":
-            case "WriteConsoleA": {
-                ulong handle = a1;
-                ulong bufPtr = a2;
-                int count = unchecked((int)a3);
-                ulong writtenPtr = a4;
-                if (count < 0 || count > MaxFileBytes) {
-                    _lastError = 87; // ERROR_INVALID_PARAMETER
-                    return 0;
-                }
-                byte[] bytes = _memory.ReadBytes(bufPtr, count);
-                if (handle == StdOutputHandle) {
-                    AppendCapped(_stdout, Encoding.UTF8.GetString(bytes));
-                    if (writtenPtr != 0) {
-                        _memory.WriteU32(writtenPtr, (uint)bytes.Length);
-                    }
-                    return 1;
-                }
-                if (handle == StdErrorHandle) {
-                    AppendCapped(_stderr, Encoding.UTF8.GetString(bytes));
-                    if (writtenPtr != 0) {
-                        _memory.WriteU32(writtenPtr, (uint)bytes.Length);
-                    }
-                    return 1;
-                }
-                if (!_handles.TryGetValue(handle, out OpenWin32File? file) || !file.CanWrite) {
-                    _lastError = 6; // ERROR_INVALID_HANDLE
-                    return 0;
-                }
-                return WriteToSandboxedFile(file, bytes, writtenPtr);
-            }
-
-            case "ReadFile": {
-                ulong handle = a1;
-                ulong bufPtr = a2;
-                int count = unchecked((int)a3);
-                ulong readPtr = a4;
-                if (count < 0 || count > MaxFileBytes) {
-                    _lastError = 87;
-                    return 0;
-                }
-                if (handle == StdInputHandle) {
-                    if (readPtr != 0) {
-                        _memory.WriteU32(readPtr, 0);
-                    }
-                    return 1;
-                }
-                if (!_handles.TryGetValue(handle, out OpenWin32File? file) || !file.CanRead) {
-                    _lastError = 6;
-                    return 0;
-                }
-                return ReadFromSandboxedFile(file, bufPtr, count, readPtr);
-            }
-
-            case "CreateFileA": {
-                string guestPath = _memory.ReadAsciiZ(a1);
-                return OpenSandboxedFile(guestPath, (uint)a2, (uint)a5);
-            }
-
-            case "CreateFileW": {
-                string guestPath = _memory.ReadUtf16Z(a1);
-                return OpenSandboxedFile(guestPath, (uint)a2, (uint)a5);
-            }
-
-            case "CloseHandle": {
-                if (a1 == StdInputHandle || a1 == StdOutputHandle || a1 == StdErrorHandle) {
-                    return 1;
-                }
-                return _handles.Remove(a1) ? 1UL : 0UL;
-            }
-
-            case "DeleteFileA": {
-                string guestPath = _memory.ReadAsciiZ(a1);
-                if (!TryResolveSandboxPath(guestPath, forWrite: true, out string hostPath)) {
-                    _lastError = 5;
-                    return 0;
-                }
-                try {
-                    if (_fileSystem.FileExists(hostPath)) {
-                        _fileSystem.DeleteFile(hostPath);
-                        return 1;
-                    }
-                    _lastError = 2; // ERROR_FILE_NOT_FOUND
-                    return 0;
-                } catch (IOException) {
-                    _lastError = 5;
-                    return 0;
-                }
-            }
-
-            case "GetFileSize": {
-                if (!_handles.TryGetValue(a1, out OpenWin32File? file)) {
-                    _lastError = 6;
-                    return 0xFFFF_FFFFUL;
-                }
-                try {
-                    long len = _fileSystem.FileExists(file.HostPath) ? _fileSystem.GetFileLength(file.HostPath) : 0;
-                    if (a2 != 0) {
-                        _memory.WriteU32(a2, (uint)(len >> 32));
-                    }
-                    return (uint)len;
-                } catch (IOException) {
-                    _lastError = 5;
-                    return 0xFFFF_FFFFUL;
-                }
-            }
-
-            case "SetFilePointer": {
-                if (!_handles.TryGetValue(a1, out OpenWin32File? file)) {
-                    _lastError = 6;
-                    return 0xFFFF_FFFFUL;
-                }
-                int dist = unchecked((int)a2);
-                uint method = (uint)a4;
-                int len = 0;
-                if (_fileSystem.FileExists(file.HostPath)) {
-                    len = (int)Math.Min(int.MaxValue, _fileSystem.GetFileLength(file.HostPath));
-                }
-                int next = method switch {
-                    0 => dist, // FILE_BEGIN
-                    1 => file.Position + dist, // FILE_CURRENT
-                    2 => len + dist, // FILE_END
-                    _ => file.Position,
-                };
-                file.Position = Math.Max(0, next);
-                return (uint)file.Position;
-            }
-
-            case "GetCommandLineA": {
-                if (_commandLineVa == 0) {
-                    _commandLineVa = _memory.AllocateHeap(_commandLine.Length + 8, true);
-                    if (_commandLineVa != 0) {
-                        _memory.WriteAsciiZ(_commandLineVa, _commandLine);
-                    }
-                }
-                return _commandLineVa;
-            }
-
-            case "GetTickCount":
-                return (uint)Math.Max(1UL, GetCurrentEpochMs() - _startTickMs + 1000UL);
-
-            case "GetTickCount64":
-                return Math.Max(1UL, GetCurrentEpochMs() - _startTickMs + 1000UL);
-
-            case "QueryPerformanceCounter":
-                if (a1 != 0) {
-                    _memory.WriteU64(a1, GetCurrentEpochMs() * 1000UL);
-                }
-                return 1;
-
-            case "QueryPerformanceFrequency":
-                if (a1 != 0) {
-                    _memory.WriteU64(a1, 1_000_000UL);
-                }
-                return 1;
-
-            case "GetCurrentProcessId":
-                return (uint)_pid;
-
-            case "GetLastError":
-                return _lastError;
-
-            case "SetLastError":
-                _lastError = (uint)a1;
-                return 0;
-
-            case "GetProcessHeap":
-                return Win32VirtualMemory.DefaultHeapBase;
-
-            case "HeapAlloc": {
-                bool zero = (a2 & 0x08u) != 0; // HEAP_ZERO_MEMORY
-                return _memory.AllocateHeap(unchecked((int)a3), zero);
-            }
-
-            case "HeapReAlloc": {
-                int newSize = unchecked((int)a4);
-                ulong next = _memory.AllocateHeap(newSize, (a2 & 0x08u) != 0);
-                return next;
-            }
-
-            case "HeapFree":
-                return 1;
-
-            case "VirtualAlloc":
-                return _memory.AllocateHeap(unchecked((int)a2), true);
-
-            case "VirtualFree":
-                return 1;
-
-            case "GetModuleHandleA":
-                return _memory.ImageBase;
-
-            case "ExitProcess":
-                throw new Win32ExitException(unchecked((int)a1));
-
-            default:
-                throw new Win32TrapException($"Unimplemented kernel32 import '{fn}'.");
-        }
-    }
-
-    private ulong InvokeUser32(string fn, ulong a1, ulong a2, ulong a3, ulong a4) {
-        switch (fn) {
-            case "MessageBoxA":
-            case "MessageBoxW": {
-                string text = fn == "MessageBoxW" ? _memory.ReadUtf16Z(a2) : _memory.ReadAsciiZ(a2);
-                string caption = fn == "MessageBoxW" ? _memory.ReadUtf16Z(a3) : _memory.ReadAsciiZ(a3);
-
-                if (_allowGui && _windowManager is not null) {
-                    Win32DialogWindowClient dialog = new(
-                        caption,
-                        text,
-                        _sandboxRoot,
-                        (state, code, msg) => _onGuiClosed?.Invoke(state, code, msg)
-                    );
-                    Win32DialogAppDescriptor desc = new(_pid, caption, dialog);
-                    OpenedWindowId = _windowManager.OpenApp(desc);
-                    return 1; // IDOK
-                }
-
-                AppendCapped(_stdout, $"[{caption}] {text}\n");
-                return 1;
-            }
-
-            default:
-                throw new Win32TrapException($"Unimplemented user32 import '{fn}'.");
-        }
     }
 
     public bool TryResolveSandboxPath(string guestPath, bool forWrite, out string hostPath) {
@@ -372,16 +421,29 @@ public sealed class Win32SandboxEnvironment {
             rel = clean.Substring(3);
         } else if (clean.Length >= 2 && char.IsLetter(clean[0]) && clean[1] == ':') {
             rel = clean.Substring(2).TrimStart('\\');
-        } else {
+        } else if (clean.StartsWith("\\", StringComparison.Ordinal)) {
             rel = clean.TrimStart('\\');
+        } else {
+            string baseRel = _currentDir.Length >= 3 ? _currentDir.Substring(3) : string.Empty;
+            rel = baseRel.Length > 0 ? baseRel.TrimEnd('\\') + "\\" + clean : clean;
         }
 
-        // Prevent escaping the sandbox prefix via "..".
-        if (rel.IndexOf("..", StringComparison.Ordinal) >= 0) {
-            return false;
+        // Collapse "." segments and reject any ".." that escapes the sandbox root.
+        string[] rawParts = rel.Split('\\');
+        List<string> safeParts = new();
+        for (int i = 0; i < rawParts.Length; i++) {
+            string part = rawParts[i];
+            if (part.Length == 0 || part == ".") {
+                continue;
+            }
+            if (part == "..") {
+                return false;
+            }
+            safeParts.Add(part);
         }
 
-        string resolved = _driveCRoot + rel;
+        string normalizedRel = safeParts.Count == 0 ? string.Empty : string.Join("\\", safeParts);
+        string resolved = _driveCRoot + normalizedRel;
         if (ProtectedSystemPaths.IsProtectedSystemFile(resolved)) {
             return false;
         }
@@ -393,7 +455,7 @@ public sealed class Win32SandboxEnvironment {
         return true;
     }
 
-    private ulong OpenSandboxedFile(string guestPath, uint access, uint disposition) {
+    internal ulong OpenSandboxedFile(string guestPath, uint access, uint disposition) {
         bool wantRead = (access & GenericRead) != 0 || access == 0;
         bool wantWrite = (access & GenericWrite) != 0;
 
@@ -404,8 +466,12 @@ public sealed class Win32SandboxEnvironment {
 
         try {
             bool exists = _fileSystem.FileExists(hostPath);
+            if (disposition == CreateNew && exists) {
+                _lastError = 80; // ERROR_FILE_EXISTS
+                return InvalidHandleValue;
+            }
             if (disposition == OpenExisting && !exists) {
-                _lastError = 2;
+                _lastError = 2; // ERROR_FILE_NOT_FOUND
                 return InvalidHandleValue;
             }
 
@@ -414,15 +480,13 @@ public sealed class Win32SandboxEnvironment {
                 if (parent.Length > 0) {
                     _fileSystem.EnsureDirectory(parent);
                 }
-                if (disposition == CreateAlways || disposition == TruncateExisting || (disposition == OpenAlways && !exists) || !exists) {
+                if (disposition == CreateAlways || disposition == CreateNew || disposition == TruncateExisting || (disposition == OpenAlways && !exists) || !exists) {
                     _fileSystem.WriteAllBytes(hostPath, Array.Empty<byte>());
                 }
             }
 
-            ulong handle = _nextHandle++;
-            _handles[handle] = new OpenWin32File(hostPath, wantRead, wantWrite);
             _lastError = 0;
-            return handle;
+            return AllocFileHandle(new OpenWin32File(hostPath, wantRead, wantWrite));
         } catch (IOException) {
             _lastError = 5;
             return InvalidHandleValue;
@@ -432,14 +496,14 @@ public sealed class Win32SandboxEnvironment {
         }
     }
 
-    private ulong WriteToSandboxedFile(OpenWin32File file, byte[] data, ulong writtenPtr) {
+    internal ulong WriteToSandboxedFile(OpenWin32File file, byte[] data, ulong writtenPtr) {
         try {
             byte[] existing = _fileSystem.FileExists(file.HostPath)
                 ? _fileSystem.ReadAllBytes(file.HostPath)
                 : Array.Empty<byte>();
             int newLen = Math.Max(existing.Length, file.Position + data.Length);
             if (newLen > MaxFileBytes) {
-                _lastError = 112; // ERROR_DISK_FULL
+                _lastError = 112;
                 return 0;
             }
             byte[] updated = new byte[newLen];
@@ -461,7 +525,7 @@ public sealed class Win32SandboxEnvironment {
         }
     }
 
-    private ulong ReadFromSandboxedFile(OpenWin32File file, ulong dstPtr, int count, ulong readPtr) {
+    internal ulong ReadFromSandboxedFile(OpenWin32File file, ulong dstPtr, int count, ulong readPtr) {
         try {
             if (!_fileSystem.FileExists(file.HostPath)) {
                 _lastError = 2;
@@ -484,23 +548,46 @@ public sealed class Win32SandboxEnvironment {
         }
     }
 
-    private ulong SafeReadStackArg(ulong rsp, ulong offset) {
+    internal ulong SafeReadStackArg(ulong rsp, ulong offset) {
         try {
             return _memory.ReadU64(rsp + offset);
-        } catch (Win32TrapException) {
+        } catch (X64TrapException) {
             return 0;
         }
     }
 
-    private ulong GetCurrentEpochMs() {
+    internal ulong GetCurrentEpochMs() {
         DateTime utc = _clock.GetUtcNow();
         long ms = new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
         return ms > 0 ? (ulong)ms : 1UL;
     }
 
-    private static string GetParentDirectory(string path) {
+    internal static string GetParentDirectory(string path) {
         int idx = path.LastIndexOf('\\');
         return idx > 2 ? path.Substring(0, idx) : string.Empty;
+    }
+
+    internal static uint ColorRefToArgb(uint colorRef) {
+        uint r = colorRef & 0xFFu;
+        uint g = (colorRef >> 8) & 0xFFu;
+        uint b = (colorRef >> 16) & 0xFFu;
+        return 0xFF00_0000u | (r << 16) | (g << 8) | b;
+    }
+
+    private void SeedDefaultEnvironment() {
+        _env["COMPUTERNAME"] = "YGGDRASIL";
+        _env["USERNAME"] = "SYSTEM";
+        _env["OS"] = "Windows_NT";
+        _env["SystemRoot"] = @"C:\Windows";
+        _env["WINDIR"] = @"C:\Windows";
+        _env["SystemDrive"] = "C:";
+        _env["TEMP"] = @"C:\Temp";
+        _env["TMP"] = @"C:\Temp";
+        _env["PATH"] = @"C:\Windows\System32;C:\Windows";
+        _env["HOMEDRIVE"] = "C:";
+        _env["HOMEPATH"] = @"\Users\SYSTEM";
+        _env["PROCESSOR_ARCHITECTURE"] = "AMD64";
+        _env["NUMBER_OF_PROCESSORS"] = "1";
     }
 
     private static string SanitizeSandboxId(string name) {

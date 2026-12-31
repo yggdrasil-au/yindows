@@ -98,10 +98,23 @@ internal static class Program {
         StageGeneratedAsset(builder, stagedPaths, @"Yindows\Samples\sysinfo.wasm", WasmSampleBuilder.BuildSysInfoWasm());
         StageGeneratedAsset(builder, stagedPaths, @"Yindows\Samples\bounce.wasm", WasmSampleBuilder.BuildBounceGuiWasm());
 
-        string winSamplesBin = ResolveWinSamplesBinDirectory();
+        string winSamplesBin = ResolveSamplesBinDirectory("win");
         TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "hello_win.exe"), @"Yindows\Samples\Win\hello_win.exe", File.ReadAllBytes);
         TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "sandbox_io.exe"), @"Yindows\Samples\Win\sandbox_io.exe", File.ReadAllBytes);
         TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "msgbox_win.exe"), @"Yindows\Samples\Win\msgbox_win.exe", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "win_sysinfo.exe"), @"Yindows\Samples\Win\win_sysinfo.exe", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "win_canvas.exe"), @"Yindows\Samples\Win\win_canvas.exe", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "win_extras.exe"), @"Yindows\Samples\Win\win_extras.exe", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "win_nt_crt.exe"), @"Yindows\Samples\Win\win_nt_crt.exe", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(winSamplesBin, "win_crt_filemap.exe"), @"Yindows\Samples\Win\win_crt_filemap.exe", File.ReadAllBytes);
+
+        string linuxSamplesBin = ResolveSamplesBinDirectory("linux");
+        TryStageAsset(builder, stagedPaths, Path.Combine(linuxSamplesBin, "hello_linux.elf"), @"Yindows\Samples\Linux\hello_linux.elf", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(linuxSamplesBin, "linux_fs.elf"), @"Yindows\Samples\Linux\linux_fs.elf", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(linuxSamplesBin, "linux_mem.elf"), @"Yindows\Samples\Linux\linux_mem.elf", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(linuxSamplesBin, "linux_sys_ext.elf"), @"Yindows\Samples\Linux\linux_sys_ext.elf", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(linuxSamplesBin, "linux_pipe_copy.elf"), @"Yindows\Samples\Linux\linux_pipe_copy.elf", File.ReadAllBytes);
+        TryStageAsset(builder, stagedPaths, Path.Combine(linuxSamplesBin, "linux_pie_args.elf"), @"Yindows\Samples\Linux\linux_pie_args.elf", File.ReadAllBytes);
 
         string manifestContent = stagedPaths.Count == 0
             ? string.Empty
@@ -170,10 +183,23 @@ internal static class Program {
         WriteLiveGenerated(@"Yindows\Samples\sysinfo.wasm", WasmSampleBuilder.BuildSysInfoWasm());
         WriteLiveGenerated(@"Yindows\Samples\bounce.wasm", WasmSampleBuilder.BuildBounceGuiWasm());
 
-        string winSamplesBin = ResolveWinSamplesBinDirectory();
+        string winSamplesBin = ResolveSamplesBinDirectory("win");
         CopyLive(Path.Combine(winSamplesBin, "hello_win.exe"), @"Yindows\Samples\Win\hello_win.exe", File.ReadAllBytes);
         CopyLive(Path.Combine(winSamplesBin, "sandbox_io.exe"), @"Yindows\Samples\Win\sandbox_io.exe", File.ReadAllBytes);
         CopyLive(Path.Combine(winSamplesBin, "msgbox_win.exe"), @"Yindows\Samples\Win\msgbox_win.exe", File.ReadAllBytes);
+        CopyLive(Path.Combine(winSamplesBin, "win_sysinfo.exe"), @"Yindows\Samples\Win\win_sysinfo.exe", File.ReadAllBytes);
+        CopyLive(Path.Combine(winSamplesBin, "win_canvas.exe"), @"Yindows\Samples\Win\win_canvas.exe", File.ReadAllBytes);
+        CopyLive(Path.Combine(winSamplesBin, "win_extras.exe"), @"Yindows\Samples\Win\win_extras.exe", File.ReadAllBytes);
+        CopyLive(Path.Combine(winSamplesBin, "win_nt_crt.exe"), @"Yindows\Samples\Win\win_nt_crt.exe", File.ReadAllBytes);
+        CopyLive(Path.Combine(winSamplesBin, "win_crt_filemap.exe"), @"Yindows\Samples\Win\win_crt_filemap.exe", File.ReadAllBytes);
+
+        string linuxSamplesBin = ResolveSamplesBinDirectory("linux");
+        CopyLive(Path.Combine(linuxSamplesBin, "hello_linux.elf"), @"Yindows\Samples\Linux\hello_linux.elf", File.ReadAllBytes);
+        CopyLive(Path.Combine(linuxSamplesBin, "linux_fs.elf"), @"Yindows\Samples\Linux\linux_fs.elf", File.ReadAllBytes);
+        CopyLive(Path.Combine(linuxSamplesBin, "linux_mem.elf"), @"Yindows\Samples\Linux\linux_mem.elf", File.ReadAllBytes);
+        CopyLive(Path.Combine(linuxSamplesBin, "linux_sys_ext.elf"), @"Yindows\Samples\Linux\linux_sys_ext.elf", File.ReadAllBytes);
+        CopyLive(Path.Combine(linuxSamplesBin, "linux_pipe_copy.elf"), @"Yindows\Samples\Linux\linux_pipe_copy.elf", File.ReadAllBytes);
+        CopyLive(Path.Combine(linuxSamplesBin, "linux_pie_args.elf"), @"Yindows\Samples\Linux\linux_pie_args.elf", File.ReadAllBytes);
 
         Console.WriteLine($"[AssetSeeder] Mirrored {stagedPaths.Count} live backup asset(s) to {liveAssetsDir}");
     }
@@ -339,16 +365,16 @@ internal static class Program {
         return stream.ToArray();
     }
 
-    private static string ResolveWinSamplesBinDirectory() {
+    private static string ResolveSamplesBinDirectory(string subFolder) {
         string? searchDir = Directory.GetCurrentDirectory();
         for (int depth = 0; depth < 6 && !string.IsNullOrEmpty(searchDir); depth++) {
-            string candidate = Path.Combine(searchDir, "Samples", "win", "bin");
+            string candidate = Path.Combine(searchDir, "Samples", subFolder, "bin");
             if (Directory.Exists(candidate)) {
                 return candidate;
             }
             searchDir = Path.GetDirectoryName(searchDir);
         }
-        return Path.Combine(Directory.GetCurrentDirectory(), "Samples", "win", "bin");
+        return Path.Combine(Directory.GetCurrentDirectory(), "Samples", subFolder, "bin");
     }
 
     private static string ResolveWindowsDirectory() {

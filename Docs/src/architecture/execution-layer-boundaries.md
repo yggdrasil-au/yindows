@@ -17,8 +17,8 @@ YggdrasilOS adopts Windows conventions (drive letters, `C:\Windows\...`, `OsRegi
         v                         v
 IExecutableFormatDetector    IOsPersonality[]
   (BinaryHeaderDetector)       - WasmPersonality (Implemented — Phase 3 Wave 1)
-                               - WindowsPePersonality (PE32+ x86-64 Executed via Win32 Sandbox — Phase 3 Wave 2; PE32 stub)
-                               - LinuxElfPersonality (Stub)
+                               - WindowsPePersonality (PE32+ x86-64 Executed via Win32 Sandbox — Waves 2–3; PE32 stub)
+                               - LinuxElfPersonality (ELF64 x86-64 Executed via Linux Sandbox — Wave 3; ELF32 stub)
                                - YggdrasilNativePersonality (Stub)
 ```
 
@@ -41,4 +41,4 @@ IExecutableFormatDetector    IOsPersonality[]
 - **Native Manifest Placeholder**: Detects `# YAPP-MANIFEST` text headers.
 - **Malformed Inputs**: Zero-byte, truncated, or out-of-range `e_lfanew` inputs return `IsValidHeader = false` without throwing exceptions.
 
-`WasmPersonality` (Phase 3 Wave 1) and `WindowsPePersonality` for `PE32+ (x86-64)` (Phase 3 Wave 2) return `ExecutionStatus.Executed` and delegate runtime execution to `ProcessManager` (`WasmInterpreter` / `Win32SandboxEnvironment` + `X64CpuEmulator`). Remaining stub personalities (`Pe32`, `LinuxElfPersonality`, `YggdrasilNativePersonality`) return `ExecutionStatus.NotExecutedInPhase1` with an explicit diagnostic.
+`WasmPersonality` (Wave 1), `WindowsPePersonality` for `PE32+ (x86-64)` (Waves 2–3), and `LinuxElfPersonality` for `ELF64 (x86-64)` (Wave 3) return `ExecutionStatus.Executed` and delegate runtime execution to `ProcessManager` (`WasmInterpreter` or the shared `X64CpuEmulator` + `X64VirtualMemory`). Remaining stub personalities (`Pe32`, `Elf32`, `YggdrasilNativePersonality`) return `ExecutionStatus.NotExecutedInPhase1`.

@@ -5,8 +5,10 @@ using System.IO;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
+using yggdrasilKernel.OS.Execution.Linux;
 using yggdrasilKernel.OS.Execution.Wasm;
 using yggdrasilKernel.OS.Execution.Win32;
+using yggdrasilKernel.OS.Execution.X64;
 
 namespace yggdrasilKernel.OS.Execution;
 
@@ -102,7 +104,10 @@ public sealed class ProcessManager : IProcessManager {
         }
 
         ExecutableProbeInfo probe = _detector.InspectFile(path);
-        if (!probe.IsValidHeader || (probe.Format != ExecutableFormat.Wasm && probe.Format != ExecutableFormat.Pe32Plus)) {
+        if (!probe.IsValidHeader
+            || (probe.Format != ExecutableFormat.Wasm
+                && probe.Format != ExecutableFormat.Pe32Plus
+                && probe.Format != ExecutableFormat.Elf64)) {
             return FailResult(path, $"Format '{probe.Format}' is not directly executable yet: {probe.DiagnosticMessage}");
         }
 
@@ -117,6 +122,9 @@ public sealed class ProcessManager : IProcessManager {
 
         if (probe.Format == ExecutableFormat.Pe32Plus) {
             return LaunchWin32Pe32Plus(path, name, binary, request);
+        }
+        if (probe.Format == ExecutableFormat.Elf64) {
+            return LaunchLinuxElf64(path, name, binary, request);
         }
 
         WasmModule module;
@@ -554,23 +562,25 @@ public sealed class ProcessManager : IProcessManager {
                     ExitedUtc = _clock.GetUtcNow(),
                     LastStatusMessage = msg,
                 };
-            }
+            },
+            image
         );
 
         X64CpuEmulator cpu = new();
+        sandbox.AttachCpu(cpu);
         int exitCode = 0;
         ProcessState finalState = ProcessState.Exited;
         string statusMessage;
 
         try {
-            exitCode = cpu.Run(image, sandbox, Math.Max(1000, request.MaxFuel));
+            exitCode = cpu.Run(image.Memory, image.EntryPointVa, image.Memory.InitialRsp, sandbox, pushReturnSentinel: true, Math.Max(1000, request.MaxFuel));
             statusMessage = sandbox.OpenedWindowId is int winId
                 ? $"Running GUI dialog in window #{winId}."
                 : $"Exited with code {exitCode}.";
             if (sandbox.OpenedWindowId.HasValue) {
                 finalState = ProcessState.Running;
             }
-        } catch (Win32TrapException ex) {
+        } catch (X64TrapException ex) {
             exitCode = -1;
             finalState = ProcessState.Trapped;
             statusMessage = $"Win32 trap: {ex.Message}";
@@ -597,6 +607,128 @@ public sealed class ProcessManager : IProcessManager {
         _log?.Info(LogSource, $"PID {pid} ({name}) [Win32] {statusMessage} ({cpu.InstructionsExecuted} insns).");
         return new ProcessExecutionResult(
             finalState == ProcessState.Exited || finalState == ProcessState.Running,
+            record.Info,
+            sandbox.StandardOutput,
+            stderr,
+            statusMessage
+        );
+    }
+
+    private ProcessExecutionResult LaunchLinuxElf64(
+        string path,
+        string name,
+        byte[] binary,
+        ProcessStartRequest request
+    ) {
+        if (request.SpawnConsoleHost && _consoleHostLauncher is not null) {
+            string commandLine = BuildTerminalRunCommand(path, request.Arguments);
+            int beforeCount = _processes.Count;
+            int? termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
+            if (termWinId is int winId) {
+                ProcessRecord? spawned = null;
+                for (int i = _processes.Count - 1; i >= beforeCount; i--) {
+                    if (string.Equals(_processes[i].Info.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)) {
+                        spawned = _processes[i];
+                        break;
+                    }
+                }
+                if (spawned is not null) {
+                    spawned.Info = spawned.Info with { WindowId = winId };
+                    string okMsg = $"Launched '{name}' in PowerShell (PID {spawned.Info.Pid}, Window #{winId}).";
+                    _log?.Info(LogSource, okMsg);
+                    return new ProcessExecutionResult(true, spawned.Info, string.Empty, string.Empty, okMsg);
+                }
+
+                DateTime now = _clock.GetUtcNow();
+                ProcessInfo pending = new(
+                    -1,
+                    name,
+                    path,
+                    "Linux ELF64",
+                    ProcessKind.Console,
+                    ProcessState.Running,
+                    0,
+                    now,
+                    null,
+                    winId,
+                    0,
+                    0,
+                    $"Launched in PowerShell (Window #{winId})."
+                );
+                return new ProcessExecutionResult(true, pending, string.Empty, string.Empty, $"Launched '{name}' in PowerShell (Window #{winId}).");
+            }
+        }
+
+        Elf64Image image;
+        try {
+            image = Elf64Loader.Load(binary, path, request.Arguments);
+        } catch (X64TrapException ex) {
+            return FailResult(path, $"ELF64 load error: {ex.Message}");
+        }
+
+        int pid = _nextPid++;
+        DateTime startedUtc = _clock.GetUtcNow();
+        ProcessInfo initialInfo = new(
+            pid,
+            name,
+            path,
+            "Linux ELF64",
+            ProcessKind.Console,
+            ProcessState.Running,
+            0,
+            startedUtc,
+            null,
+            null,
+            0,
+            image.Memory.TotalAllocatedBytes,
+            "Starting Linux sandbox..."
+        );
+        ProcessRecord record = TrackProcess(initialInfo);
+
+        LinuxSandboxEnvironment sandbox = new(
+            pid,
+            name,
+            path,
+            request.Arguments,
+            image.Memory,
+            _fileSystem,
+            _volumes,
+            _clock
+        );
+
+        X64CpuEmulator cpu = new();
+        int exitCode = 0;
+        ProcessState finalState = ProcessState.Exited;
+        string statusMessage;
+
+        try {
+            exitCode = cpu.Run(image.Memory, image.EntryPointVa, image.InitialRsp, sandbox, pushReturnSentinel: false, Math.Max(1000, request.MaxFuel));
+            statusMessage = $"Exited with code {exitCode}.";
+        } catch (X64TrapException ex) {
+            exitCode = -1;
+            finalState = ProcessState.Trapped;
+            statusMessage = $"Linux trap: {ex.Message}";
+            _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {ex.Message}");
+        }
+
+        record.AccumulatedInstructions = cpu.InstructionsExecuted;
+        record.Info = record.Info with {
+            State = finalState,
+            ExitCode = exitCode,
+            ExitedUtc = _clock.GetUtcNow(),
+            InstructionsExecuted = cpu.InstructionsExecuted,
+            LinearMemoryBytes = image.Memory.TotalAllocatedBytes,
+            LastStatusMessage = statusMessage,
+        };
+
+        string stderr = sandbox.StandardError;
+        if (finalState == ProcessState.Trapped && stderr.Length == 0) {
+            stderr = statusMessage + "\n";
+        }
+
+        _log?.Info(LogSource, $"PID {pid} ({name}) [Linux] {statusMessage} ({cpu.InstructionsExecuted} insns).");
+        return new ProcessExecutionResult(
+            finalState == ProcessState.Exited,
             record.Info,
             sandbox.StandardOutput,
             stderr,

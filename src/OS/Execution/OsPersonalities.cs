@@ -91,12 +91,23 @@ public sealed class LinuxElfPersonality : IOsPersonality {
             );
         }
 
+        if (probeInfo.Format == ExecutableFormat.Elf64
+            && string.Equals(probeInfo.TargetArchitecture, "x86-64", StringComparison.OrdinalIgnoreCase)) {
+            return new ExecutionDispatchResult(
+                true,
+                Name,
+                ExecutionStatus.Executed,
+                probeInfo,
+                $"Executable Linux ELF64 ({probeInfo.TargetArchitecture}, {probeInfo.SubsystemHint}) via Linux Sandbox. Launch via 'run <path>', Start-Process, or File Explorer."
+            );
+        }
+
         return new ExecutionDispatchResult(
             true,
             Name,
             ExecutionStatus.NotExecutedInPhase1,
             probeInfo,
-            $"Phase 1 stub: recognized {probeInfo.Format} ({probeInfo.TargetArchitecture}, {probeInfo.SubsystemHint}); execution requires Ring-3 processes and POSIX syscall bridge."
+            $"Recognized {probeInfo.Format} ({probeInfo.TargetArchitecture}, {probeInfo.SubsystemHint}); only ELF64 (x86-64) is currently supported in the Linux sandbox."
         );
     }
 }

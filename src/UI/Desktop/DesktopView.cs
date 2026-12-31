@@ -673,6 +673,15 @@ public sealed class DesktopView : IUiScreen {
             return;
         }
 
+        if (appId.StartsWith("yggdrasil.linux.", StringComparison.OrdinalIgnoreCase)) {
+            compositor.FillRect(iconRect, isMinimized ? 0xFF9C4D14u : 0xFFE95420u);
+            compositor.DrawRectOutline(iconRect, dim, 1);
+            int p = Math.Max(3, iconRect.Width / 5);
+            compositor.FillRect(new UiRect(iconRect.X + p, iconRect.Y + p, Math.Max(2, iconRect.Width / 6), Math.Max(4, iconRect.Height - p * 2)), 0xFFFFFFFFu);
+            compositor.FillRect(new UiRect(iconRect.X + p, iconRect.Bottom - p - Math.Max(2, iconRect.Height / 6), Math.Max(4, iconRect.Width - p * 2), Math.Max(2, iconRect.Height / 6)), 0xFFFFFFFFu);
+            return;
+        }
+
         compositor.FillRect(iconRect, 0xFF28282Eu);
         compositor.DrawRectOutline(iconRect, dim, 1);
         compositor.FillRect(new UiRect(iconRect.X, iconRect.Y, iconRect.Width, Math.Max(3, iconRect.Height / 4)), AppTileAccentArgb);

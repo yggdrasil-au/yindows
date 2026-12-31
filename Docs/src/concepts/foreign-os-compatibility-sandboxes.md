@@ -1,8 +1,8 @@
 # Foreign-OS Compatibility Sandboxes
 
-> **Status:** Initial Win32 PE32+ Sandbox Implemented in Phase 3 Wave 2; Linux ELF & full Registry overlay remain planned.
+> **Status:** Win32 PE32+ (with private Registry overlay) & Linux ELF64 Sandboxes Implemented in Phase 3 Waves 2–3.
 >
-> Basic `x86-64` Windows PE32+ (`.exe`) binaries now execute inside `C:\Yindows\Compat\Windows\<SandboxId>\drive_c\` via `Win32SandboxEnvironment` and `X64CpuEmulator` (see [External Code Execution Runtime](../current/execution-runtime.md)). PE32 (32-bit) and ELF32/ELF64 remain header-inspection stubs.
+> `x86-64` Windows PE32+ (`.exe`) binaries execute inside `C:\Yindows\Compat\Windows\<SandboxId>\drive_c\` (with private hive `reg\sandbox.reg`) and `x86-64` Linux ELF64 (`.elf`) binaries execute inside `C:\Yindows\Compat\Linux\<SandboxId>\rootfs\` using the shared `X64VirtualMemory` + `X64CpuEmulator` (see [External Code Execution Runtime](../current/execution-runtime.md)). 32-bit PE32 and ELF32 remain header-inspection stubs.
 
 Foreign applications (Windows `.exe` binaries and Linux ELF binaries) often rely on opaque third-party installers, ad-hoc config files, and shared system mutations that do not fit YggdrasilOS's native declarative package manifest model.
 

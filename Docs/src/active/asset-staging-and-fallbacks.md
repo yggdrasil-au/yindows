@@ -29,6 +29,17 @@ Run the staging script from the repository root on Windows:
 | `Samples\win\bin\hello_win.exe` | Copied directly (Rust `#![no_std]` PE32+ Console `.exe`) | `Yindows\Samples\Win\hello_win.exe` |
 | `Samples\win\bin\sandbox_io.exe` | Copied directly (Rust `#![no_std]` PE32+ sandboxed file I/O `.exe`) | `Yindows\Samples\Win\sandbox_io.exe` |
 | `Samples\win\bin\msgbox_win.exe` | Copied directly (Rust `#![no_std]` PE32+ `MessageBoxA` GUI `.exe`) | `Yindows\Samples\Win\msgbox_win.exe` |
+| `Samples\win\bin\win_sysinfo.exe` | Copied directly (Rust `#![no_std]` PE32+ Registry/Env/Find/GetProcAddress `.exe`) | `Yindows\Samples\Win\win_sysinfo.exe` |
+| `Samples\win\bin\win_canvas.exe` | Copied directly (Rust `#![no_std]` PE32+ GDI `CreateWindowExA` `.exe`) | `Yindows\Samples\Win\win_canvas.exe` |
+| `Samples\win\bin\win_extras.exe` | Copied directly (Rust `#![no_std]` PE32+ `shlwapi`/`shell32`/`winmm`/`ole32`/`ws2_32` `.exe`) | `Yindows\Samples\Win\win_extras.exe` |
+| `Samples\win\bin\win_nt_crt.exe` | Copied directly (Rust `#![no_std]` PE32+ `ntdll`/`GetDeviceCaps` `.exe`) | `Yindows\Samples\Win\win_nt_crt.exe` |
+| `Samples\win\bin\win_crt_filemap.exe` | Copied directly (Rust `#![no_std]` PE32+ `CreatePipe`/`MapViewOfFile`/`FILE*`/Token `.exe`) | `Yindows\Samples\Win\win_crt_filemap.exe` |
+| `Samples\linux\bin\hello_linux.elf` | Copied directly (Clang freestanding Linux ELF64 `.elf`) | `Yindows\Samples\Linux\hello_linux.elf` |
+| `Samples\linux\bin\linux_fs.elf` | Copied directly (Clang Linux ELF64 rootfs & `/proc` I/O `.elf`) | `Yindows\Samples\Linux\linux_fs.elf` |
+| `Samples\linux\bin\linux_mem.elf` | Copied directly (Clang Linux ELF64 `brk`/`mmap`/`arch_prctl`/SSE2 `.elf`) | `Yindows\Samples\Linux\linux_mem.elf` |
+| `Samples\linux\bin\linux_sys_ext.elf` | Copied directly (Clang Linux ELF64 `statfs`/`prctl`/`memfd_create`/`getcpu` `.elf`) | `Yindows\Samples\Linux\linux_sys_ext.elf` |
+| `Samples\linux\bin\linux_pipe_copy.elf` | Copied directly (Clang Linux ELF64 `sendfile`/`copy_file_range`/`eventfd2` `.elf`) | `Yindows\Samples\Linux\linux_pipe_copy.elf` |
+| `Samples\linux\bin\linux_pie_args.elf` | Copied directly (Clang `ET_DYN` PIE Linux ELF64 `argc`/`argv`/`sched`/`flock` `.elf`) | `Yindows\Samples\Linux\linux_pie_args.elf` |
 
 `Fat32ImageBuilder` writes a `64 MiB` (`131,072` 512-byte sectors) single-partition MBR (`0x0C` FAT32 LBA starting at LBA `2048`) image to `Build\assets.seed.img` along with `\.yggdrasil-seed-manifest.txt` listing every staged relative path. Because the image is under `1 GiB`, `YVolumeManager` treats it as removable and never attempts to create a `YVMETA01` metadata partition on it. `AssetSeeder` also mirrors those files to `Build\LiveAssets\`, which `yggdrasilKernel.csproj` embeds into the Live ISO ELF as `Yggdrasil.LiveAssets.*` resources (`EmbeddedLiveAssetProvider`).
 

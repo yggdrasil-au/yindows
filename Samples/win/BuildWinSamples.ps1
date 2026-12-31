@@ -17,9 +17,14 @@ Write-Host "[WinSamples] rustc   : $rustc"
 Write-Host "[WinSamples] lld-link: $lldLink"
 
 $targets = @(
-    @{ Source = 'hello_win.rs';  Output = 'hello_win.exe';  Subsystem = 'CONSOLE' },
-    @{ Source = 'sandbox_io.rs'; Output = 'sandbox_io.exe'; Subsystem = 'CONSOLE' },
-    @{ Source = 'msgbox_win.rs'; Output = 'msgbox_win.exe'; Subsystem = 'WINDOWS' }
+    @{ Source = 'hello_win.rs';   Output = 'hello_win.exe';   Subsystem = 'CONSOLE' },
+    @{ Source = 'sandbox_io.rs';  Output = 'sandbox_io.exe';  Subsystem = 'CONSOLE' },
+    @{ Source = 'msgbox_win.rs';  Output = 'msgbox_win.exe';  Subsystem = 'WINDOWS' },
+    @{ Source = 'win_sysinfo.rs'; Output = 'win_sysinfo.exe'; Subsystem = 'CONSOLE' },
+    @{ Source = 'win_canvas.rs';  Output = 'win_canvas.exe';  Subsystem = 'WINDOWS' },
+    @{ Source = 'win_extras.rs';  Output = 'win_extras.exe';  Subsystem = 'CONSOLE' },
+    @{ Source = 'win_nt_crt.rs';      Output = 'win_nt_crt.exe';      Subsystem = 'CONSOLE' },
+    @{ Source = 'win_crt_filemap.rs'; Output = 'win_crt_filemap.exe'; Subsystem = 'CONSOLE' }
 )
 
 foreach ($t in $targets) {

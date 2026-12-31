@@ -429,7 +429,10 @@ public sealed class PsEvaluator {
         }
 
         ExecutableProbeInfo probe = _context.ExecutableDispatcher.Inspect(target.DisplayPath);
-        if (!probe.IsValidHeader || (probe.Format != ExecutableFormat.Wasm && probe.Format != ExecutableFormat.Pe32Plus)) {
+        if (!probe.IsValidHeader
+            || (probe.Format != ExecutableFormat.Wasm
+                && probe.Format != ExecutableFormat.Pe32Plus
+                && probe.Format != ExecutableFormat.Elf64)) {
             return false;
         }
 

@@ -12,6 +12,7 @@ using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
 using yggdrasilKernel.OS.Execution;
 using yggdrasilKernel.OS.Execution.Win32;
+using yggdrasilKernel.OS.Execution.X64;
 using yggdrasilKernel.OS.PowerShell;
 
 namespace Yggdrasil.Core.Tests;
@@ -359,21 +360,161 @@ public sealed class Phase3Win32SandboxTests {
 
         // 1. Infinite loop: EB FE (jmp -2)
         const ulong imgBase = 0x1_4000_0000UL;
-        Win32VirtualMemory loopMem = new(imgBase, new byte[0x1000]);
+        X64VirtualMemory loopMem = new(imgBase, new byte[0x1000]);
         loopMem.WriteBytes(imgBase, new byte[] { 0xEB, 0xFE }, 0, 2);
         Pe32PlusImage loopImg = new(imgBase, imgBase, 0x1000, 3, loopMem, new Dictionary<ulong, (string Dll, string Func)>());
-        Win32SandboxEnvironment loopSandbox = new(900, "loop", string.Empty, loopMem, fs, vols, clock);
+        Win32SandboxEnvironment loopSandbox = new(900, "loop", string.Empty, loopMem, fs, vols, clock, image: loopImg);
         X64CpuEmulator loopCpu = new();
-        Win32TrapException loopEx = Assert.Throws<Win32TrapException>(() => loopCpu.Run(loopImg, loopSandbox, 250));
+        X64TrapException loopEx = Assert.Throws<X64TrapException>(() => loopCpu.Run(loopMem, imgBase, loopMem.InitialRsp, loopSandbox, true, 250));
         Assert.Contains("fuel", loopEx.Message, StringComparison.OrdinalIgnoreCase);
 
         // 2. Unmapped memory read: 48 8B 04 25 00 00 00 00 (mov rax, [0x0])
-        Win32VirtualMemory avMem = new(imgBase, new byte[0x1000]);
+        X64VirtualMemory avMem = new(imgBase, new byte[0x1000]);
         avMem.WriteBytes(imgBase, new byte[] { 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00 }, 0, 8);
         Pe32PlusImage avImg = new(imgBase, imgBase, 0x1000, 3, avMem, new Dictionary<ulong, (string Dll, string Func)>());
-        Win32SandboxEnvironment avSandbox = new(901, "av", string.Empty, avMem, fs, vols, clock);
+        Win32SandboxEnvironment avSandbox = new(901, "av", string.Empty, avMem, fs, vols, clock, image: avImg);
         X64CpuEmulator avCpu = new();
-        Win32TrapException avEx = Assert.Throws<Win32TrapException>(() => avCpu.Run(avImg, avSandbox, 250));
+        X64TrapException avEx = Assert.Throws<X64TrapException>(() => avCpu.Run(avMem, imgBase, avMem.InitialRsp, avSandbox, true, 250));
         Assert.Contains("Access violation", avEx.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void WinSysInfoExe_ExercisesRegistryEnvSystemInfoFindAndGetProcAddress() {
+        byte[] exe = File.ReadAllBytes(FindSamplePath("win_sysinfo.exe"));
+        FakeFileSystem fs = new();
+        FakeVolumeService vols = new();
+        FakeClock clock = new();
+        BinaryHeaderDetector detector = new(fs);
+        const string guestPath = @"C:\Yindows\Samples\Win\win_sysinfo.exe";
+        fs.Files[guestPath] = exe;
+
+        ProcessManager pm = new(fs, vols, clock, detector);
+        ProcessExecutionResult res = pm.Launch(new ProcessStartRequest(guestPath, Array.Empty<string>(), @"C:\"));
+
+        Assert.True(res.Succeeded, res.DiagnosticMessage);
+        Assert.Equal(ProcessState.Exited, res.Process.State);
+        Assert.Equal(0, res.Process.ExitCode);
+        Assert.Contains("Computer: YGGDRASIL", res.StandardOutput);
+        Assert.Contains("User: SYSTEM", res.StandardOutput);
+        Assert.Contains("PageSize: 4096", res.StandardOutput);
+        Assert.Contains("Env[YGG_WIN_TEST]: OK_ENV", res.StandardOutput);
+        Assert.Contains("Registry: RegIsolatedOK", res.StandardOutput);
+        Assert.Contains($"Dynamic GetCurrentProcessId: {res.Process.Pid}", res.StandardOutput);
+        Assert.Contains("HeapAlloc byte[0]: 90", res.StandardOutput);
+        Assert.Contains(@"C:\Yindows\Compat\Windows\win_sysinfo\reg\sandbox.reg", fs.Files.Keys);
+        Assert.Contains(@"C:\Yindows\Compat\Windows\win_sysinfo\drive_c\Temp\probe.txt", fs.Files.Keys);
+    }
+
+    [Fact]
+    public void WinCanvasExe_OpensGdiWindowAndRecordsDrawCommands() {
+        byte[] exe = File.ReadAllBytes(FindSamplePath("win_canvas.exe"));
+        FakeFileSystem fs = new();
+        FakeVolumeService vols = new();
+        FakeClock clock = new();
+        BinaryHeaderDetector detector = new(fs);
+        FakeWindowManager wm = new();
+        const string guestPath = @"C:\Yindows\Samples\Win\win_canvas.exe";
+        fs.Files[guestPath] = exe;
+
+        ProcessManager pm = new(fs, vols, clock, detector, wm);
+        ProcessExecutionResult res = pm.Launch(new ProcessStartRequest(guestPath, Array.Empty<string>(), @"C:\", AllowGui: true));
+
+        Assert.True(res.Succeeded, res.DiagnosticMessage);
+        Assert.Equal(ProcessKind.Gui, res.Process.Kind);
+        Assert.Equal(ProcessState.Running, res.Process.State);
+        Assert.Single(wm.Opened);
+
+        Win32AppWindowClient client = Assert.IsType<Win32AppWindowClient>(wm.Opened[0].Client);
+        Assert.Equal("Win32 GDI Canvas Demo", client.Title);
+        Assert.True(client.CommandCount >= 8);
+
+        FakeCompositor comp = new();
+        client.Render(comp, new UiRect(0, 0, 520, 320), isFocused: true);
+        Assert.Contains(comp.DrawnTexts, t => t.Contains("Hello from real Win32 GDI", StringComparison.Ordinal));
+        Assert.Contains(comp.DrawnTexts, t => t.Contains("kernel32 + advapi32", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Win32Sandbox_BlocksDotDotPathTraversal() {
+        FakeFileSystem fs = new();
+        FakeVolumeService vols = new();
+        FakeClock clock = new();
+        X64VirtualMemory mem = new(0x1_4000_0000UL, new byte[4096]);
+        Win32SandboxEnvironment env = new(200, "escape", string.Empty, mem, fs, vols, clock);
+
+        Assert.False(env.TryResolveSandboxPath(@"C:\..\..\Windows\System32\cmd.exe", false, out _));
+        Assert.True(env.TryResolveSandboxPath(@"C:\Windows\win_test.txt", true, out string host));
+        Assert.StartsWith(@"C:\Yindows\Compat\Windows\escape\drive_c\", host, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void WinExtrasExe_ExercisesShlwapiShell32WinmmOle32Ws2AndMemStats() {
+        byte[] exe = File.ReadAllBytes(FindSamplePath("win_extras.exe"));
+        FakeFileSystem fs = new();
+        FakeVolumeService vols = new();
+        FakeClock clock = new();
+        BinaryHeaderDetector detector = new(fs);
+        const string guestPath = @"C:\Yindows\Samples\Win\win_extras.exe";
+        fs.Files[guestPath] = exe;
+
+        ProcessManager pm = new(fs, vols, clock, detector);
+        ProcessExecutionResult res = pm.Launch(new ProcessStartRequest(guestPath, Array.Empty<string>(), @"C:\"));
+
+        Assert.True(res.Succeeded, res.DiagnosticMessage);
+        Assert.Equal(0, res.Process.ExitCode);
+        Assert.Contains("FileName: win_extras.exe, Ext: .exe", res.StandardOutput);
+        Assert.Contains(@"Combined: C:\Windows\System32\kernel32.dll", res.StandardOutput);
+        Assert.Contains(@"Profile: C:\Users\SYSTEM, Admin: 1", res.StandardOutput);
+        Assert.Contains(@"Expanded: C:\Windows\Temp", res.StandardOutput);
+        Assert.Contains("TotalPhys MiB: 512", res.StandardOutput);
+        Assert.Contains("CoTaskMem byte: 119", res.StandardOutput);
+        Assert.Contains("WS2 Hostname: YGGDRASIL, htons(0x1234): 13330", res.StandardOutput);
+    }
+
+    [Fact]
+    public void WinNtCrtExe_ExercisesNtdllAndGdiDeviceCaps() {
+        byte[] exe = File.ReadAllBytes(FindSamplePath("win_nt_crt.exe"));
+        FakeFileSystem fs = new();
+        FakeVolumeService vols = new();
+        FakeClock clock = new();
+        BinaryHeaderDetector detector = new(fs);
+        const string guestPath = @"C:\Yindows\Samples\Win\win_nt_crt.exe";
+        fs.Files[guestPath] = exe;
+
+        ProcessManager pm = new(fs, vols, clock, detector);
+        ProcessExecutionResult res = pm.Launch(new ProcessStartRequest(guestPath, Array.Empty<string>(), @"C:\"));
+
+        Assert.True(res.Succeeded, res.DiagnosticMessage);
+        Assert.Equal(0, res.Process.ExitCode);
+        Assert.Contains("NT Version: 10.0.19045", res.StandardOutput);
+        Assert.Contains("ANSI_STRING len: 11", res.StandardOutput);
+        Assert.Contains($"NtQueryInfo PID: {res.Process.Pid}", res.StandardOutput);
+        Assert.Contains("RtlHeap byte: 66", res.StandardOutput);
+        Assert.Contains(@"Drives: C:\", res.StandardOutput);
+        Assert.Contains("TZ char0: 85", res.StandardOutput); // 'U'
+        Assert.Contains("GDI DPI=96 BPP=32 DblClick=500 MapVK=65", res.StandardOutput);
+    }
+
+    [Fact]
+    public void WinCrtFileMapExe_ExercisesPipeFileMappingCrtFileAndTokenApis() {
+        byte[] exe = File.ReadAllBytes(FindSamplePath("win_crt_filemap.exe"));
+        FakeFileSystem fs = new();
+        FakeVolumeService vols = new();
+        FakeClock clock = new();
+        BinaryHeaderDetector detector = new(fs);
+        const string guestPath = @"C:\Yindows\Samples\Win\win_crt_filemap.exe";
+        fs.Files[guestPath] = exe;
+
+        ProcessManager pm = new(fs, vols, clock, detector);
+        ProcessExecutionResult res = pm.Launch(new ProcessStartRequest(guestPath, Array.Empty<string>(), @"C:\"));
+
+        Assert.True(res.Succeeded, res.DiagnosticMessage);
+        Assert.Equal(0, res.Process.ExitCode);
+        Assert.Contains("Pipe: win32-pipe-ok", res.StandardOutput);
+        Assert.Contains("CRT FILE*: crt-file-stream-ok", res.StandardOutput);
+        Assert.Contains("MapView: crt-file-stream-ok", res.StandardOutput);
+        Assert.Contains("toupper('y')=Y isdigit('7')=1 _stricmp=0", res.StandardOutput);
+        Assert.Contains("RegGetValue: YggdrasilOS Win32 Sandbox", res.StandardOutput);
+        Assert.Contains("TokenElevation=1", res.StandardOutput);
     }
 }

@@ -159,7 +159,7 @@ public sealed class ExecutionAndLayoutTests {
         ExecutionDispatchResult elf64Result = dispatcher.Dispatch(@"C:\elf64");
         Assert.True(elf64Result.Handled);
         Assert.Equal("Linux ELF", elf64Result.PersonalityName);
-        Assert.Equal(ExecutionStatus.NotExecutedInPhase1, elf64Result.Status);
+        Assert.Equal(ExecutionStatus.Executed, elf64Result.Status);
 
         ExecutionDispatchResult yappResult = dispatcher.Dispatch(@"C:\app.yapp");
         Assert.True(yappResult.Handled);

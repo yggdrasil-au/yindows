@@ -719,7 +719,8 @@ public sealed class FileExplorerClient : IWindowClient {
                 bool canPaste = isWritable && _clipboard is not null && _clipboard.TryGetFiles(out _);
                 bool isRunnable = !item.IsDrive && !item.IsDirectory
                     && (item.Name.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase)
-                        || item.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+                        || item.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                        || item.Name.EndsWith(".elf", StringComparison.OrdinalIgnoreCase));
                 List<ContextMenuItem> itemMenu = new();
                 if (isRunnable && _processManager is not null) {
                     itemMenu.Add(new("run_exec", "Run Executable", "Enter", true, false, () => OpenItemAt(_selectedIndex)));
@@ -995,7 +996,9 @@ public sealed class FileExplorerClient : IWindowClient {
         if (_executableDispatcher is not null) {
             ExecutionDispatchResult dispatch = _executableDispatcher.Dispatch(entry.FullPath);
             probe = dispatch.ProbeInfo;
-            if ((probe.Format == ExecutableFormat.Wasm || probe.Format == ExecutableFormat.Pe32Plus)
+            if ((probe.Format == ExecutableFormat.Wasm
+                    || probe.Format == ExecutableFormat.Pe32Plus
+                    || probe.Format == ExecutableFormat.Elf64)
                 && probe.IsValidHeader
                 && _processManager is not null) {
                 RunWasmExecutable(entry);

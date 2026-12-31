@@ -2,16 +2,27 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using yggdrasilKernel.OS.Execution.X64;
 
 namespace yggdrasilKernel.OS.Execution.Win32;
 
+public sealed class Win32TrapException : X64TrapException {
+    public Win32TrapException(string message) : base(message) { }
+}
+
+public sealed class Win32ExitException : X64ExitException {
+    public Win32ExitException(int exitCode) : base(exitCode) { }
+}
+
 public sealed class Pe32PlusImage {
+    private int _nextThunkIndex;
+
     public Pe32PlusImage(
         ulong imageBase,
         ulong entryPointVa,
         int sizeOfImage,
         ushort subsystem,
-        Win32VirtualMemory memory,
+        X64VirtualMemory memory,
         Dictionary<ulong, (string Dll, string Func)> importThunks
     ) {
         ImageBase = imageBase;
@@ -20,6 +31,7 @@ public sealed class Pe32PlusImage {
         Subsystem = subsystem;
         Memory = memory;
         ImportThunks = importThunks;
+        _nextThunkIndex = importThunks.Count;
     }
 
     public ulong ImageBase { get; }
@@ -27,8 +39,24 @@ public sealed class Pe32PlusImage {
     public int SizeOfImage { get; }
     public ushort Subsystem { get; } // 2 = WINDOWS GUI, 3 = WINDOWS CUI
     public bool IsGuiSubsystem => Subsystem == 2;
-    public Win32VirtualMemory Memory { get; }
+    public X64VirtualMemory Memory { get; }
     public Dictionary<ulong, (string Dll, string Func)> ImportThunks { get; }
+
+    public ulong RegisterDynamicThunk(string dllName, string funcName) {
+        foreach (KeyValuePair<ulong, (string Dll, string Func)> kv in ImportThunks) {
+            if (string.Equals(kv.Value.Dll, dllName, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(kv.Value.Func, funcName, StringComparison.Ordinal)) {
+                return kv.Key;
+            }
+        }
+        ulong va = X64VirtualMemory.ThunkBase + (ulong)(_nextThunkIndex * 8);
+        if (va >= X64VirtualMemory.ThunkEnd) {
+            return 0;
+        }
+        _nextThunkIndex++;
+        ImportThunks[va] = (dllName, funcName);
+        return va;
+    }
 }
 
 /// <summary>
@@ -135,7 +163,7 @@ public static class Pe32PlusLoader {
             Array.Copy(fileBytes, (int)pointerToRawData, mapped, (int)virtualAddress, (int)copyLen);
         }
 
-        Win32VirtualMemory memory = new(imageBase, mapped);
+        X64VirtualMemory memory = new(imageBase, mapped);
         Dictionary<ulong, (string Dll, string Func)> thunks = new();
 
         // Parse Import Directory (DataDirectory[1]) if present.
@@ -195,7 +223,7 @@ public static class Pe32PlusLoader {
                     funcName = ReadAsciiZFromImage(mapped, hintNameRva + 2);
                 }
 
-                ulong syntheticThunkVa = Win32VirtualMemory.ThunkBase + (ulong)(thunkIndex * 8);
+                ulong syntheticThunkVa = X64VirtualMemory.ThunkBase + (ulong)(thunkIndex * 8);
                 thunkIndex++;
                 thunks[syntheticThunkVa] = (dllName, funcName);
                 WriteU64(mapped, iatOff, syntheticThunkVa);
