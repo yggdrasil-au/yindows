@@ -1,6 +1,6 @@
 # System Overview
 
-* **Status:** Current / Phase 2.5
+* **Status:** Current / Phase 3 Wave 3
 * **Scope:** High-level architecture, runtime model, and subsystem map for YggdrasilOS
 * **Feature Coverage:** See [OS & Application Feature Matrix and Gaps](./feature-matrix.md) for current UX gaps (shortcuts, clipboard, context menus, encryption)
 * **Primary Source Paths:** `src/Contracts/`, `src/Kernel/`, `src/PreOs/`, `src/OS/`, `src/UI/`, `src/Apps/`, `src/Boot/`, `src/Kernel.cs`
@@ -28,4 +28,4 @@ YggdrasilOS is a .NET 10 Cosmos Gen 3 operating system kernel compiled to a Nati
 
 ## Current Ring-0 Boundaries
 
-Currently, all code executes in Ring 0 with no MMU user-mode process isolation, syscall boundary, or per-file ACL enforcement (`SYSTEM` and `Admin` hold full privileges, while `Standard` users require UAC elevation for administrative actions). Executable format detection and OS personality dispatch exist as bounds-safe inspection contracts (`NotExecutedInPhase1`) rather than a live program loader.
+Currently, the kernel itself runs as native `x86-64` code in Ring 0 with no MMU user-mode process isolation, hardware syscall boundary, or per-file ACL enforcement (`SYSTEM` and `Admin` hold full privileges, while `Standard` users require UAC elevation for administrative actions). External WebAssembly (`.wasm`), `x86-64` Windows PE32+ (`.exe`), and `x86-64` Linux ELF64 (`.elf`) executables run safely inside pure-managed Ring-0 software sandboxes under `src/OS/Execution/` (see [External Execution Runtime](./execution-runtime.md)). Hardware Ring-0/Ring-3 privilege isolation and native `x86-64` guest execution are planned for Phase 3 Waves 4–6 in [Privilege Isolation and Syscall Boundaries](../concepts/privilege-isolation-and-syscalls.md) and [Phase 3 Milestone Tracker](../active/phase-3-tracker.md).

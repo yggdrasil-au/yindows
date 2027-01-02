@@ -93,11 +93,6 @@ public sealed class Win32AppWindowClient : IWindowClient {
         _host?.Invalidate();
     }
 
-    public void ClearCommands() {
-        _commands.Clear();
-        _host?.Invalidate();
-    }
-
     public void OnOpen(IWindowHost host, UiRect initialClientBounds) {
         _host = host;
         host.SetTitle(_title);

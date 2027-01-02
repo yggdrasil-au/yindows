@@ -95,16 +95,6 @@ public sealed class X64VirtualMemory {
 
     public IReadOnlyList<X64MappedRegion> ExtraRegions => _extraRegions;
 
-    public void AddSegmentRegion(ulong baseVa, byte[] bytes, string name, bool writable = true) {
-        if (bytes is null || bytes.Length == 0) {
-            return;
-        }
-        if (TotalAllocatedBytes + bytes.Length > MaxTotalMappedBytes) {
-            throw new X64TrapException($"Virtual memory limit exceeded mapping '{name}' ({bytes.Length} bytes).");
-        }
-        _extraRegions.Add(new X64MappedRegion(baseVa, bytes, name, writable));
-    }
-
     public ulong AllocateHeap(int size, bool zeroInit) {
         if (size <= 0) {
             size = 16;

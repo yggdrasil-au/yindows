@@ -17,7 +17,7 @@ internal static class Win32Kernel32Api {
     private const uint InvalidFileAttributes = 0xFFFF_FFFFu;
     private const ulong FileTimeUnixEpochOffset = 116_444_736_000_000_000UL;
 
-    public static ulong Invoke(
+    internal static ulong Invoke(
         Win32SandboxEnvironment env,
         string fn,
         ulong a1,

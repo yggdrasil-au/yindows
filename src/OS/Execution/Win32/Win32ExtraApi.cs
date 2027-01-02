@@ -13,7 +13,7 @@ internal static class Win32ExtraApi {
     private const uint InvalidSocket = 0xFFFF_FFFFu;
     private const uint WsaEAfNoSupport = 10047u;
 
-    public static ulong InvokeShlwapi(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3, ulong a4) {
+    internal static ulong InvokeShlwapi(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3, ulong a4) {
         X64VirtualMemory mem = env.Memory;
         switch (fn) {
             case "PathFileExistsA":
@@ -105,7 +105,7 @@ internal static class Win32ExtraApi {
         }
     }
 
-    public static ulong InvokeShell32(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3, ulong a4, ulong a5) {
+    internal static ulong InvokeShell32(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3, ulong a4, ulong a5) {
         X64VirtualMemory mem = env.Memory;
         switch (fn) {
             case "SHGetFolderPathA":
@@ -141,7 +141,7 @@ internal static class Win32ExtraApi {
         }
     }
 
-    public static ulong InvokeWinmm(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2) {
+    internal static ulong InvokeWinmm(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2) {
         return fn switch {
             "timeGetTime" => (uint)Math.Max(1UL, env.GetCurrentEpochMs() - env.StartTickMs + 1000UL),
             "timeBeginPeriod" => 0,
@@ -152,7 +152,7 @@ internal static class Win32ExtraApi {
         };
     }
 
-    public static ulong InvokeOle32(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2) {
+    internal static ulong InvokeOle32(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2) {
         return fn switch {
             "CoInitialize" => 0,
             "CoInitializeEx" => 0,
@@ -163,7 +163,7 @@ internal static class Win32ExtraApi {
         };
     }
 
-    public static ulong InvokeVersion(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3, ulong a4) {
+    internal static ulong InvokeVersion(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3, ulong a4) {
         return fn switch {
             "GetFileVersionInfoSizeA" => 0,
             "GetFileVersionInfoSizeW" => 0,
@@ -175,7 +175,7 @@ internal static class Win32ExtraApi {
         };
     }
 
-    public static ulong InvokePsapi(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3) {
+    internal static ulong InvokePsapi(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3) {
         X64VirtualMemory mem = env.Memory;
         switch (fn) {
             case "GetProcessMemoryInfo":
@@ -192,7 +192,7 @@ internal static class Win32ExtraApi {
         }
     }
 
-    public static ulong InvokeWs2_32(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3) {
+    internal static ulong InvokeWs2_32(Win32SandboxEnvironment env, string fn, ulong a1, ulong a2, ulong a3) {
         X64VirtualMemory mem = env.Memory;
         switch (fn) {
             case "WSAStartup":
@@ -242,7 +242,7 @@ internal static class Win32ExtraApi {
         }
     }
 
-    public static ulong InvokeUxTheme(string fn) {
+    internal static ulong InvokeUxTheme(string fn) {
         return fn switch {
             "IsThemeActive" => 0,
             "IsAppThemed" => 0,
@@ -251,7 +251,7 @@ internal static class Win32ExtraApi {
         };
     }
 
-    public static ulong InvokeIpHlpApi(string fn) {
+    internal static ulong InvokeIpHlpApi(string fn) {
         return fn switch {
             "GetAdaptersInfo" => 232u, // ERROR_NO_DATA
             "GetAdaptersAddresses" => 232u,

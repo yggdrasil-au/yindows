@@ -13,7 +13,30 @@ public interface IX64ExecutionHost {
 /// Win32 PE32+ sandbox (synthetic IAT thunk calls) and Linux ELF64 sandbox (SYSCALL).
 /// Zero unsafe pointers, zero LINQ, zero reflection, zero float libc calls (Cosmos NativeAOT-safe).
 /// </summary>
-public sealed class X64CpuEmulator {
+public sealed partial class X64CpuEmulator {
+    private readonly struct DecodedPrefixes {
+        public DecodedPrefixes(int opSize, byte rex, int rexR, int rexX, int rexB, bool has66, bool hasF2, bool hasF3, int segOverride) {
+            OpSize = opSize;
+            Rex = rex;
+            RexR = rexR;
+            RexX = rexX;
+            RexB = rexB;
+            Has66 = has66;
+            HasF2 = hasF2;
+            HasF3 = hasF3;
+            SegOverride = segOverride;
+        }
+
+        public int OpSize { get; }
+        public byte Rex { get; }
+        public int RexR { get; }
+        public int RexX { get; }
+        public int RexB { get; }
+        public bool Has66 { get; }
+        public bool HasF2 { get; }
+        public bool HasF3 { get; }
+        public int SegOverride { get; }
+    }
     // Register indices matching x86-64 ModR/M encoding.
     public const int RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7;
     public const int R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15;
@@ -164,8 +187,9 @@ public sealed class X64CpuEmulator {
                 int rexX = (rex & 0x02) != 0 ? 8 : 0;
                 int rexB = (rex & 0x01) != 0 ? 8 : 0;
                 int opSize = rexW ? 8 : (has66 ? 2 : 4);
+                DecodedPrefixes p = new(opSize, rex, rexR, rexX, rexB, has66, hasF2, hasF3, segOverride);
 
-                DispatchPrimary(mem, host, startRip, b, opSize, rex, rexR, rexX, rexB, has66, hasF2, hasF3, segOverride);
+                DispatchPrimary(mem, host, startRip, b, in p);
                 return;
             }
         }
@@ -176,16 +200,20 @@ public sealed class X64CpuEmulator {
         IX64ExecutionHost host,
         ulong startRip,
         byte op,
-        int opSize,
-        byte rex,
-        int rexR,
-        int rexX,
-        int rexB,
-        bool has66,
-        bool hasF2,
-        bool hasF3,
-        int segOverride
+        in DecodedPrefixes p
     ) {
+        int opSize = p.OpSize;
+        byte rex = p.Rex;
+        int rexR = p.RexR;
+        int rexX = p.RexX;
+        int rexB = p.RexB;
+        bool has66 = p.Has66;
+        bool hasF2 = p.HasF2;
+        bool hasF3 = p.HasF3;
+        int segOverride = p.SegOverride;
+        _ = rexR;
+        _ = rexX;
+        _ = segOverride;
         switch (op) {
             case 0x90: // NOP / PAUSE / XCHG rAX, r8
                 if (rexB != 0) {
@@ -223,7 +251,7 @@ public sealed class X64CpuEmulator {
                 throw new X64TrapException($"Executed INT3 breakpoint at 0x{startRip:X16}.");
 
             case 0x0F:
-                DispatchSecondary(mem, host, startRip, opSize, rex, rexR, rexX, rexB, has66, hasF2, hasF3, segOverride);
+                DispatchSecondary(mem, host, startRip, in p);
                 return;
 
             // --- PUSH / POP reg ---
@@ -284,54 +312,54 @@ public sealed class X64CpuEmulator {
 
             // --- MOV r/m, r & r, r/m ---
             case 0x88: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 byte val = GetReg8(regField, rex != 0);
                 if (isReg) { SetReg8(rmReg, val, rex != 0); } else { mem.WriteU8(addr, val); }
                 return;
             }
             case 0x89: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong val = GetReg(_regs, regField, opSize);
                 if (isReg) { SetReg(_regs, rmReg, val, opSize); } else { WriteMem(mem, addr, val, opSize); }
                 return;
             }
             case 0x8A: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 byte val = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 SetReg8(regField, val, rex != 0);
                 return;
             }
             case 0x8B: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong val = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 SetReg(_regs, regField, val, opSize);
                 return;
             }
             case 0x8D: { // LEA r, m
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out _, out int regField, out _, out ulong addr);
+                DecodeModRm(mem, in p, out _, out int regField, out _, out ulong addr);
                 SetReg(_regs, regField, addr, opSize);
                 return;
             }
             case 0xC6: { // mov r/m8, imm8
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out _, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out _, out int rmReg, out ulong addr);
                 byte imm = FetchU8(mem);
                 if (isReg) { SetReg8(rmReg, imm, rex != 0); } else { mem.WriteU8(addr, imm); }
                 return;
             }
             case 0xC7: { // mov r/m, imm32 (sign-ext for 64)
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out _, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out _, out int rmReg, out ulong addr);
                 ulong imm = opSize == 2 ? FetchU16(mem) : unchecked((ulong)(long)unchecked((int)FetchU32(mem)));
                 if (isReg) { SetReg(_regs, rmReg, imm, opSize); } else { WriteMem(mem, addr, imm, opSize); }
                 return;
             }
             case 0x63: { // MOVSXD r64, r/m32
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 int val = unchecked((int)(isReg ? GetReg(_regs, rmReg, 4) : mem.ReadU32(addr)));
                 SetReg(_regs, regField, unchecked((ulong)(long)val), opSize);
                 return;
             }
             case 0x86: { // XCHG r/m8, r8
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 byte a = GetReg8(regField, rex != 0);
                 byte b = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 SetReg8(regField, b, rex != 0);
@@ -339,7 +367,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0x87: { // XCHG r/m, r
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong a = GetReg(_regs, regField, opSize);
                 ulong b = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 SetReg(_regs, regField, b, opSize);
@@ -369,7 +397,7 @@ public sealed class X64CpuEmulator {
 
             // --- ALU reg/mem ops (0x00..0x3D) ---
             case 0x00: case 0x08: case 0x10: case 0x18: case 0x20: case 0x28: case 0x30: case 0x38: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 int aluOp = op >> 3;
                 ulong dst = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 ulong src = GetReg8(regField, rex != 0);
@@ -380,7 +408,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0x01: case 0x09: case 0x11: case 0x19: case 0x21: case 0x29: case 0x31: case 0x39: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 int aluOp = op >> 3;
                 ulong dst = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 ulong src = GetReg(_regs, regField, opSize);
@@ -391,7 +419,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0x02: case 0x0A: case 0x12: case 0x1A: case 0x22: case 0x2A: case 0x32: case 0x3A: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 int aluOp = op >> 3;
                 ulong dst = GetReg8(regField, rex != 0);
                 ulong src = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
@@ -400,7 +428,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0x03: case 0x0B: case 0x13: case 0x1B: case 0x23: case 0x2B: case 0x33: case 0x3B: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 int aluOp = op >> 3;
                 ulong dst = GetReg(_regs, regField, opSize);
                 ulong src = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
@@ -424,7 +452,7 @@ public sealed class X64CpuEmulator {
 
             // --- Group 1 ALU imm ---
             case 0x80: case 0x82: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int subOp, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int subOp, out int rmReg, out ulong addr);
                 ulong dst = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 byte imm = FetchU8(mem);
                 ulong res = ExecuteAlu(subOp & 7, dst, imm, 1, out bool writeBack);
@@ -434,7 +462,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0x81: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int subOp, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int subOp, out int rmReg, out ulong addr);
                 ulong dst = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 ulong imm = opSize == 2 ? FetchU16(mem) : unchecked((ulong)(long)unchecked((int)FetchU32(mem)));
                 ulong res = ExecuteAlu(subOp & 7, dst, imm, opSize, out bool writeBack);
@@ -444,7 +472,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0x83: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int subOp, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int subOp, out int rmReg, out ulong addr);
                 ulong dst = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 ulong imm = unchecked((ulong)(long)(sbyte)FetchU8(mem));
                 ulong res = ExecuteAlu(subOp & 7, dst, imm, opSize, out bool writeBack);
@@ -456,14 +484,14 @@ public sealed class X64CpuEmulator {
 
             // --- TEST ---
             case 0x84: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong a = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 ulong b = GetReg8(regField, rex != 0);
                 UpdateLogicFlags(a & b, 1);
                 return;
             }
             case 0x85: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong a = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 ulong b = GetReg(_regs, regField, opSize);
                 UpdateLogicFlags(a & b, opSize);
@@ -482,7 +510,7 @@ public sealed class X64CpuEmulator {
             case 0xC0: case 0xC1: case 0xD0: case 0xD1: case 0xD2: case 0xD3: {
                 bool isByte = (op & 1) == 0;
                 int sz = isByte ? 1 : opSize;
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int subOp, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int subOp, out int rmReg, out ulong addr);
                 int count = op switch {
                     0xC0 or 0xC1 => FetchU8(mem),
                     0xD0 or 0xD1 => 1,
@@ -500,14 +528,14 @@ public sealed class X64CpuEmulator {
 
             // --- IMUL imm ---
             case 0x69: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong src = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 long imm = opSize == 2 ? (short)FetchU16(mem) : unchecked((int)FetchU32(mem));
                 SetReg(_regs, regField, unchecked((ulong)(SignExtend(src, opSize) * imm)), opSize);
                 return;
             }
             case 0x6B: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong src = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 long imm = (sbyte)FetchU8(mem);
                 SetReg(_regs, regField, unchecked((ulong)(SignExtend(src, opSize) * imm)), opSize);
@@ -518,7 +546,7 @@ public sealed class X64CpuEmulator {
             case 0xF6: case 0xF7: {
                 bool isByte = op == 0xF6;
                 int sz = isByte ? 1 : opSize;
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int subOp, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int subOp, out int rmReg, out ulong addr);
                 ulong val = isReg ? (isByte ? GetReg8(rmReg, rex != 0) : GetReg(_regs, rmReg, sz)) : ReadMem(mem, addr, sz);
                 switch (subOp & 7) {
                     case 0:
@@ -547,7 +575,7 @@ public sealed class X64CpuEmulator {
 
             // --- Group 4/5 (INC/DEC/CALL/JMP/PUSH indirect) ---
             case 0xFE: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int subOp, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int subOp, out int rmReg, out ulong addr);
                 byte val = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 ulong oldCf = _rflags & FlagCF;
                 val = subOp switch {
@@ -560,7 +588,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0xFF: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int subOp, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int subOp, out int rmReg, out ulong addr);
                 switch (subOp & 7) {
                     case 0:
                     case 1: {
@@ -647,16 +675,25 @@ public sealed class X64CpuEmulator {
         X64VirtualMemory mem,
         IX64ExecutionHost host,
         ulong startRip,
-        int opSize,
-        byte rex,
-        int rexR,
-        int rexX,
-        int rexB,
-        bool has66,
-        bool hasF2,
-        bool hasF3,
-        int segOverride
+        in DecodedPrefixes p
     ) {
+        int opSize = p.OpSize;
+        byte rex = p.Rex;
+        int rexR = p.RexR;
+        int rexX = p.RexX;
+        int rexB = p.RexB;
+        bool has66 = p.Has66;
+        bool hasF2 = p.HasF2;
+        bool hasF3 = p.HasF3;
+        int segOverride = p.SegOverride;
+        _ = rex;
+        _ = rexR;
+        _ = rexX;
+        _ = rexB;
+        _ = has66;
+        _ = hasF2;
+        _ = hasF3;
+        _ = segOverride;
         byte op2 = FetchU8(mem);
         switch (op2) {
             case 0x05: { // SYSCALL
@@ -671,15 +708,15 @@ public sealed class X64CpuEmulator {
                 throw new X64TrapException($"Executed UD2 at 0x{startRip:X16}.");
 
             case 0x1E: { // ENDBR64 / ENDBR32 / NOP
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out _, out _, out _, out _);
+                DecodeModRm(mem, in p, out _, out _, out _, out _);
                 return;
             }
             case 0x1F: { // Multi-byte NOP
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out _, out _, out _, out _);
+                DecodeModRm(mem, in p, out _, out _, out _, out _);
                 return;
             }
             case 0xAE: { // LFENCE / MFENCE / SFENCE / FXSAVE no-op
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out _, out _, out _, out _);
+                DecodeModRm(mem, in p, out _, out _, out _, out _);
                 return;
             }
 
@@ -694,7 +731,7 @@ public sealed class X64CpuEmulator {
 
             // CMOVcc r, r/m
             case >= 0x40 and <= 0x4F: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong src = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 if (EvalCondition(op2 & 0x0F)) {
                     SetReg(_regs, regField, src, opSize);
@@ -704,7 +741,7 @@ public sealed class X64CpuEmulator {
 
             // SETcc r/m8
             case >= 0x90 and <= 0x9F: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out _, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out _, out int rmReg, out ulong addr);
                 byte val = EvalCondition(op2 & 0x0F) ? (byte)1 : (byte)0;
                 if (isReg) { SetReg8(rmReg, val, rex != 0); } else { mem.WriteU8(addr, val); }
                 return;
@@ -712,13 +749,13 @@ public sealed class X64CpuEmulator {
 
             // MOVZX r, r/m8 | r/m16
             case 0xB6: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong val = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 SetReg(_regs, regField, val, opSize);
                 return;
             }
             case 0xB7: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong val = isReg ? GetReg(_regs, rmReg, 2) : mem.ReadU16(addr);
                 SetReg(_regs, regField, val, opSize);
                 return;
@@ -726,13 +763,13 @@ public sealed class X64CpuEmulator {
 
             // MOVSX r, r/m8 | r/m16
             case 0xBE: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 sbyte val = unchecked((sbyte)(isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr)));
                 SetReg(_regs, regField, unchecked((ulong)(long)val), opSize);
                 return;
             }
             case 0xBF: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 short val = unchecked((short)(isReg ? GetReg(_regs, rmReg, 2) : mem.ReadU16(addr)));
                 SetReg(_regs, regField, unchecked((ulong)(long)val), opSize);
                 return;
@@ -740,7 +777,7 @@ public sealed class X64CpuEmulator {
 
             // IMUL r, r/m
             case 0xAF: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 long a = SignExtend(GetReg(_regs, regField, opSize), opSize);
                 long b = SignExtend(isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize), opSize);
                 SetReg(_regs, regField, unchecked((ulong)(a * b)), opSize);
@@ -774,7 +811,7 @@ public sealed class X64CpuEmulator {
 
             // CMPXCHG r/m, r
             case 0xB0: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 byte acc = GetReg8(RAX, false);
                 byte dst = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 byte src = GetReg8(regField, rex != 0);
@@ -787,7 +824,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0xB1: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong acc = GetReg(_regs, RAX, opSize);
                 ulong dst = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 ulong src = GetReg(_regs, regField, opSize);
@@ -802,7 +839,7 @@ public sealed class X64CpuEmulator {
 
             // XADD r/m, r
             case 0xC0: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong dst = isReg ? GetReg8(rmReg, rex != 0) : mem.ReadU8(addr);
                 ulong src = GetReg8(regField, rex != 0);
                 ulong sum = ExecuteAlu(0, dst, src, 1, out _);
@@ -811,7 +848,7 @@ public sealed class X64CpuEmulator {
                 return;
             }
             case 0xC1: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong dst = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 ulong src = GetReg(_regs, regField, opSize);
                 ulong sum = ExecuteAlu(0, dst, src, opSize, out _);
@@ -822,7 +859,7 @@ public sealed class X64CpuEmulator {
 
             // MOVNTI m, r
             case 0xC3: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong val = GetReg(_regs, regField, opSize == 8 ? 8 : 4);
                 if (isReg) { SetReg(_regs, rmReg, val, opSize == 8 ? 8 : 4); } else { WriteMem(mem, addr, val, opSize == 8 ? 8 : 4); }
                 return;
@@ -831,7 +868,7 @@ public sealed class X64CpuEmulator {
             // SHLD / SHRD
             case 0xA4:
             case 0xA5: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 int count = (op2 == 0xA4 ? FetchU8(mem) : (int)(_regs[RCX] & 0x3F)) & (opSize == 8 ? 63 : 31);
                 ulong dst = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 ulong src = GetReg(_regs, regField, opSize);
@@ -847,7 +884,7 @@ public sealed class X64CpuEmulator {
             }
             case 0xAC:
             case 0xAD: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 int count = (op2 == 0xAC ? FetchU8(mem) : (int)(_regs[RCX] & 0x3F)) & (opSize == 8 ? 63 : 31);
                 ulong dst = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 ulong src = GetReg(_regs, regField, opSize);
@@ -864,7 +901,7 @@ public sealed class X64CpuEmulator {
 
             // BSF / TZCNT
             case 0xBC: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong src = (isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize)) & MaskForSize(opSize);
                 int bits = opSize * 8;
                 if (src == 0) {
@@ -885,7 +922,7 @@ public sealed class X64CpuEmulator {
 
             // BSR / LZCNT
             case 0xBD: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong src = (isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize)) & MaskForSize(opSize);
                 int bits = opSize * 8;
                 if (src == 0) {
@@ -910,7 +947,7 @@ public sealed class X64CpuEmulator {
 
             // POPCNT (F3 0F B8)
             case 0xB8 when hasF3: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 ulong src = (isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize)) & MaskForSize(opSize);
                 ulong count = 0;
                 while (src != 0) {
@@ -925,14 +962,14 @@ public sealed class X64CpuEmulator {
 
             // BT / BTS / BTR / BTC
             case 0xA3: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int regField, out int rmReg, out ulong addr);
                 int bit = (int)(GetReg(_regs, regField, opSize) & (opSize == 8 ? 63UL : 31UL));
                 ulong val = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 SetFlag(FlagCF, ((val >> bit) & 1UL) != 0);
                 return;
             }
             case 0xBA: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int subOp, out int rmReg, out ulong addr);
+                DecodeModRm(mem, in p, out bool isReg, out int subOp, out int rmReg, out ulong addr);
                 int bit = FetchU8(mem) & (opSize == 8 ? 63 : 31);
                 ulong val = isReg ? GetReg(_regs, rmReg, opSize) : ReadMem(mem, addr, opSize);
                 SetFlag(FlagCF, ((val >> bit) & 1UL) != 0);
@@ -941,316 +978,6 @@ public sealed class X64CpuEmulator {
                 else if (subOp == 7) { val ^= 1UL << bit; }
                 if (subOp >= 5) {
                     if (isReg) { SetReg(_regs, rmReg, val, opSize); } else { WriteMem(mem, addr, val, opSize); }
-                }
-                return;
-            }
-
-            // --- SSE / SSE2 Moves ---
-            case 0x10:
-            case 0x28:
-            case 0x6F: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (isReg) {
-                    if (hasF3 && op2 == 0x10) {
-                        _xmmLo[regField] = (_xmmLo[regField] & 0xFFFF_FFFF_0000_0000UL) | (_xmmLo[rmReg] & 0xFFFF_FFFFUL);
-                    } else if (hasF2 && op2 == 0x10) {
-                        _xmmLo[regField] = _xmmLo[rmReg];
-                    } else {
-                        _xmmLo[regField] = _xmmLo[rmReg];
-                        _xmmHi[regField] = _xmmHi[rmReg];
-                    }
-                } else if (hasF3 && op2 == 0x10) {
-                    _xmmLo[regField] = mem.ReadU32(addr);
-                    _xmmHi[regField] = 0;
-                } else if (hasF2 && op2 == 0x10) {
-                    _xmmLo[regField] = mem.ReadU64(addr);
-                    _xmmHi[regField] = 0;
-                } else {
-                    _xmmLo[regField] = mem.ReadU64(addr);
-                    _xmmHi[regField] = mem.ReadU64(addr + 8);
-                }
-                return;
-            }
-            case 0x11:
-            case 0x29:
-            case 0x7F: {
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (isReg) {
-                    if (hasF3 && op2 == 0x11) {
-                        _xmmLo[rmReg] = (_xmmLo[rmReg] & 0xFFFF_FFFF_0000_0000UL) | (_xmmLo[regField] & 0xFFFF_FFFFUL);
-                    } else if (hasF2 && op2 == 0x11) {
-                        _xmmLo[rmReg] = _xmmLo[regField];
-                    } else {
-                        _xmmLo[rmReg] = _xmmLo[regField];
-                        _xmmHi[rmReg] = _xmmHi[regField];
-                    }
-                } else if (hasF3 && op2 == 0x11) {
-                    mem.WriteU32(addr, unchecked((uint)_xmmLo[regField]));
-                } else if (hasF2 && op2 == 0x11) {
-                    mem.WriteU64(addr, _xmmLo[regField]);
-                } else {
-                    mem.WriteU64(addr, _xmmLo[regField]);
-                    mem.WriteU64(addr + 8, _xmmHi[regField]);
-                }
-                return;
-            }
-            case 0x6E: { // MOVD / MOVQ xmm, r/m
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                _xmmLo[regField] = opSize == 8
-                    ? (isReg ? _regs[rmReg] : mem.ReadU64(addr))
-                    : (isReg ? (uint)_regs[rmReg] : mem.ReadU32(addr));
-                _xmmHi[regField] = 0;
-                return;
-            }
-            case 0x7E: { // MOVD/MOVQ r/m, xmm OR MOVQ xmm, xmm/m64 (F3)
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (hasF3) {
-                    _xmmLo[regField] = isReg ? _xmmLo[rmReg] : mem.ReadU64(addr);
-                    _xmmHi[regField] = 0;
-                } else if (opSize == 8) {
-                    if (isReg) { _regs[rmReg] = _xmmLo[regField]; } else { mem.WriteU64(addr, _xmmLo[regField]); }
-                } else {
-                    uint lo = unchecked((uint)_xmmLo[regField]);
-                    if (isReg) { _regs[rmReg] = lo; } else { mem.WriteU32(addr, lo); }
-                }
-                return;
-            }
-            case 0xD6: { // MOVQ xmm/m64, xmm
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (isReg) {
-                    _xmmLo[rmReg] = _xmmLo[regField];
-                    _xmmHi[rmReg] = 0;
-                } else {
-                    mem.WriteU64(addr, _xmmLo[regField]);
-                }
-                return;
-            }
-
-            // --- SSE/SSE2 Bitwise ---
-            case 0x57: // XORPS / XORPD
-            case 0xEF: { // PXOR
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (isReg) {
-                    _xmmLo[regField] ^= _xmmLo[rmReg];
-                    _xmmHi[regField] ^= _xmmHi[rmReg];
-                } else {
-                    _xmmLo[regField] ^= mem.ReadU64(addr);
-                    _xmmHi[regField] ^= mem.ReadU64(addr + 8);
-                }
-                return;
-            }
-            case 0xEB: { // POR
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (isReg) {
-                    _xmmLo[regField] |= _xmmLo[rmReg];
-                    _xmmHi[regField] |= _xmmHi[rmReg];
-                } else {
-                    _xmmLo[regField] |= mem.ReadU64(addr);
-                    _xmmHi[regField] |= mem.ReadU64(addr + 8);
-                }
-                return;
-            }
-            case 0xDB: { // PAND
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (isReg) {
-                    _xmmLo[regField] &= _xmmLo[rmReg];
-                    _xmmHi[regField] &= _xmmHi[rmReg];
-                } else {
-                    _xmmLo[regField] &= mem.ReadU64(addr);
-                    _xmmHi[regField] &= mem.ReadU64(addr + 8);
-                }
-                return;
-            }
-            case 0xDF: { // PANDN
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (isReg) {
-                    _xmmLo[regField] = (~_xmmLo[regField]) & _xmmLo[rmReg];
-                    _xmmHi[regField] = (~_xmmHi[regField]) & _xmmHi[rmReg];
-                } else {
-                    _xmmLo[regField] = (~_xmmLo[regField]) & mem.ReadU64(addr);
-                    _xmmHi[regField] = (~_xmmHi[regField]) & mem.ReadU64(addr + 8);
-                }
-                return;
-            }
-
-            // --- Scalar SSE/SSE2 Arithmetic (pure managed BitConverter) ---
-            case 0x58: // ADDSS / ADDSD
-            case 0x59: // MULSS / MULSD
-            case 0x5C: // SUBSS / SUBSD
-            case 0x5E: { // DIVSS / DIVSD
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (hasF2) {
-                    double a = BitConverter.Int64BitsToDouble(unchecked((long)_xmmLo[regField]));
-                    double b = BitConverter.Int64BitsToDouble(unchecked((long)(isReg ? _xmmLo[rmReg] : mem.ReadU64(addr))));
-                    double r = op2 switch { 0x58 => a + b, 0x59 => a * b, 0x5C => a - b, _ => a / b };
-                    _xmmLo[regField] = unchecked((ulong)BitConverter.DoubleToInt64Bits(r));
-                } else {
-                    float a = BitConverter.Int32BitsToSingle(unchecked((int)_xmmLo[regField]));
-                    float b = BitConverter.Int32BitsToSingle(unchecked((int)(isReg ? _xmmLo[rmReg] : mem.ReadU32(addr))));
-                    float r = op2 switch { 0x58 => a + b, 0x59 => a * b, 0x5C => a - b, _ => a / b };
-                    _xmmLo[regField] = (_xmmLo[regField] & 0xFFFF_FFFF_0000_0000UL) | (uint)BitConverter.SingleToInt32Bits(r);
-                }
-                return;
-            }
-
-            case 0x2E: // UCOMISS / UCOMISD
-            case 0x2F: { // COMISS / COMISD
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                double a, b;
-                if (has66) {
-                    a = BitConverter.Int64BitsToDouble(unchecked((long)_xmmLo[regField]));
-                    b = BitConverter.Int64BitsToDouble(unchecked((long)(isReg ? _xmmLo[rmReg] : mem.ReadU64(addr))));
-                } else {
-                    a = BitConverter.Int32BitsToSingle(unchecked((int)_xmmLo[regField]));
-                    b = BitConverter.Int32BitsToSingle(unchecked((int)(isReg ? _xmmLo[rmReg] : mem.ReadU32(addr))));
-                }
-                SetFlag(FlagOF, false);
-                SetFlag(FlagSF, false);
-                SetFlag(FlagAF, false);
-                if (double.IsNaN(a) || double.IsNaN(b)) {
-                    SetFlag(FlagZF, true); SetFlag(FlagPF, true); SetFlag(FlagCF, true);
-                } else if (a > b) {
-                    SetFlag(FlagZF, false); SetFlag(FlagPF, false); SetFlag(FlagCF, false);
-                } else if (a < b) {
-                    SetFlag(FlagZF, false); SetFlag(FlagPF, false); SetFlag(FlagCF, true);
-                } else {
-                    SetFlag(FlagZF, true); SetFlag(FlagPF, false); SetFlag(FlagCF, false);
-                }
-                return;
-            }
-
-            case 0x2A: { // CVTSI2SS / CVTSI2SD
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                long src = opSize == 8
-                    ? unchecked((long)(isReg ? _regs[rmReg] : mem.ReadU64(addr)))
-                    : unchecked((int)(isReg ? _regs[rmReg] : mem.ReadU32(addr)));
-                if (hasF2) {
-                    _xmmLo[regField] = unchecked((ulong)BitConverter.DoubleToInt64Bits((double)src));
-                } else {
-                    float f = (float)src;
-                    _xmmLo[regField] = (_xmmLo[regField] & 0xFFFF_FFFF_0000_0000UL) | (uint)BitConverter.SingleToInt32Bits(f);
-                }
-                return;
-            }
-            case 0x2C: { // CVTTSS2SI / CVTTSD2SI
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (hasF2) {
-                    double d = BitConverter.Int64BitsToDouble(unchecked((long)(isReg ? _xmmLo[rmReg] : mem.ReadU64(addr))));
-                    SetReg(_regs, regField, opSize == 8 ? unchecked((ulong)(long)d) : unchecked((uint)(int)d), opSize);
-                } else {
-                    float f = BitConverter.Int32BitsToSingle(unchecked((int)(isReg ? _xmmLo[rmReg] : mem.ReadU32(addr))));
-                    SetReg(_regs, regField, opSize == 8 ? unchecked((ulong)(long)f) : unchecked((uint)(int)f), opSize);
-                }
-                return;
-            }
-            case 0x5A: { // CVTSS2SD / CVTSD2SS
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                if (hasF2) {
-                    double d = BitConverter.Int64BitsToDouble(unchecked((long)(isReg ? _xmmLo[rmReg] : mem.ReadU64(addr))));
-                    float f = (float)d;
-                    _xmmLo[regField] = (_xmmLo[regField] & 0xFFFF_FFFF_0000_0000UL) | (uint)BitConverter.SingleToInt32Bits(f);
-                } else {
-                    float f = BitConverter.Int32BitsToSingle(unchecked((int)(isReg ? _xmmLo[rmReg] : mem.ReadU32(addr))));
-                    _xmmLo[regField] = unchecked((ulong)BitConverter.DoubleToInt64Bits((double)f));
-                }
-                return;
-            }
-
-            // --- SSE2 Integer SIMD used in libc strlen/memcpy/memset ---
-            case 0x74: { // PCMPEQB
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                ulong bLo = isReg ? _xmmLo[rmReg] : mem.ReadU64(addr);
-                ulong bHi = isReg ? _xmmHi[rmReg] : mem.ReadU64(addr + 8);
-                ulong rLo = 0, rHi = 0;
-                for (int i = 0; i < 8; i++) {
-                    if (((_xmmLo[regField] >> (i * 8)) & 0xFFUL) == ((bLo >> (i * 8)) & 0xFFUL)) { rLo |= 0xFFUL << (i * 8); }
-                    if (((_xmmHi[regField] >> (i * 8)) & 0xFFUL) == ((bHi >> (i * 8)) & 0xFFUL)) { rHi |= 0xFFUL << (i * 8); }
-                }
-                _xmmLo[regField] = rLo;
-                _xmmHi[regField] = rHi;
-                return;
-            }
-            case 0x76: { // PCMPEQD
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                ulong bLo = isReg ? _xmmLo[rmReg] : mem.ReadU64(addr);
-                ulong bHi = isReg ? _xmmHi[rmReg] : mem.ReadU64(addr + 8);
-                ulong rLo = 0, rHi = 0;
-                if ((uint)_xmmLo[regField] == (uint)bLo) { rLo |= 0xFFFF_FFFFUL; }
-                if ((_xmmLo[regField] >> 32) == (bLo >> 32)) { rLo |= 0xFFFF_FFFF_0000_0000UL; }
-                if ((uint)_xmmHi[regField] == (uint)bHi) { rHi |= 0xFFFF_FFFFUL; }
-                if ((_xmmHi[regField] >> 32) == (bHi >> 32)) { rHi |= 0xFFFF_FFFF_0000_0000UL; }
-                _xmmLo[regField] = rLo;
-                _xmmHi[regField] = rHi;
-                return;
-            }
-            case 0xD7: { // PMOVMSKB r, xmm
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out _, out int regField, out int rmReg, out _);
-                uint mask = 0;
-                for (int i = 0; i < 8; i++) {
-                    if (((_xmmLo[rmReg] >> (i * 8 + 7)) & 1UL) != 0) { mask |= 1u << i; }
-                    if (((_xmmHi[rmReg] >> (i * 8 + 7)) & 1UL) != 0) { mask |= 1u << (i + 8); }
-                }
-                _regs[regField] = mask;
-                return;
-            }
-            case 0x70: { // PSHUFD
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                byte imm = FetchU8(mem);
-                ulong sLo = isReg ? _xmmLo[rmReg] : mem.ReadU64(addr);
-                ulong sHi = isReg ? _xmmHi[rmReg] : mem.ReadU64(addr + 8);
-                uint d0 = PickDword(sLo, sHi, imm & 3);
-                uint d1 = PickDword(sLo, sHi, (imm >> 2) & 3);
-                uint d2 = PickDword(sLo, sHi, (imm >> 4) & 3);
-                uint d3 = PickDword(sLo, sHi, (imm >> 6) & 3);
-                _xmmLo[regField] = d0 | ((ulong)d1 << 32);
-                _xmmHi[regField] = d2 | ((ulong)d3 << 32);
-                return;
-            }
-            case 0x60: { // PUNPCKLBW
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                ulong a = _xmmLo[regField];
-                ulong b = isReg ? _xmmLo[rmReg] : mem.ReadU64(addr);
-                ulong rLo = 0, rHi = 0;
-                for (int i = 0; i < 4; i++) {
-                    rLo |= ((a >> (i * 8)) & 0xFFUL) << (i * 16);
-                    rLo |= ((b >> (i * 8)) & 0xFFUL) << (i * 16 + 8);
-                    rHi |= ((a >> ((i + 4) * 8)) & 0xFFUL) << (i * 16);
-                    rHi |= ((b >> ((i + 4) * 8)) & 0xFFUL) << (i * 16 + 8);
-                }
-                _xmmLo[regField] = rLo;
-                _xmmHi[regField] = rHi;
-                return;
-            }
-            case 0x61: { // PUNPCKLWD
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                ulong a = _xmmLo[regField];
-                ulong b = isReg ? _xmmLo[rmReg] : mem.ReadU64(addr);
-                ulong rLo = 0, rHi = 0;
-                for (int i = 0; i < 2; i++) {
-                    rLo |= ((a >> (i * 16)) & 0xFFFFUL) << (i * 32);
-                    rLo |= ((b >> (i * 16)) & 0xFFFFUL) << (i * 32 + 16);
-                    rHi |= ((a >> ((i + 2) * 16)) & 0xFFFFUL) << (i * 32);
-                    rHi |= ((b >> ((i + 2) * 16)) & 0xFFFFUL) << (i * 32 + 16);
-                }
-                _xmmLo[regField] = rLo;
-                _xmmHi[regField] = rHi;
-                return;
-            }
-            case 0x62: { // PUNPCKLDQ
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out bool isReg, out int regField, out int rmReg, out ulong addr);
-                ulong a = _xmmLo[regField];
-                ulong b = isReg ? _xmmLo[rmReg] : mem.ReadU64(addr);
-                _xmmLo[regField] = (a & 0xFFFF_FFFFUL) | ((b & 0xFFFF_FFFFUL) << 32);
-                _xmmHi[regField] = (a >> 32) | ((b >> 32) << 32);
-                return;
-            }
-            case 0x73: { // PSLLDQ / PSRLDQ
-                DecodeModRm(mem, rexR, rexX, rexB, segOverride, out _, out int subOp, out int rmReg, out _);
-                int shiftBytes = Math.Min(16, (int)FetchU8(mem));
-                if (subOp == 7) { // PSLLDQ
-                    Shift128LeftBytes(ref _xmmLo[rmReg], ref _xmmHi[rmReg], shiftBytes);
-                } else if (subOp == 3) { // PSRLDQ
-                    Shift128RightBytes(ref _xmmLo[rmReg], ref _xmmHi[rmReg], shiftBytes);
                 }
                 return;
             }
@@ -1267,40 +994,10 @@ public sealed class X64CpuEmulator {
                 return;
 
             default:
+                if (TryDispatchSse(mem, op2, in p)) {
+                    return;
+                }
                 throw new X64TrapException($"Unsupported x86-64 opcode 0x0F 0x{op2:X2} at 0x{startRip:X16}.");
-        }
-    }
-
-    private static uint PickDword(ulong lo, ulong hi, int idx) => idx switch {
-        0 => (uint)lo,
-        1 => (uint)(lo >> 32),
-        2 => (uint)hi,
-        _ => (uint)(hi >> 32),
-    };
-
-    private static void Shift128LeftBytes(ref ulong lo, ref ulong hi, int bytes) {
-        if (bytes == 0) { return; }
-        if (bytes >= 16) { lo = 0; hi = 0; return; }
-        int bits = bytes * 8;
-        if (bytes >= 8) {
-            hi = lo << (bits - 64);
-            lo = 0;
-        } else {
-            hi = (hi << bits) | (lo >> (64 - bits));
-            lo <<= bits;
-        }
-    }
-
-    private static void Shift128RightBytes(ref ulong lo, ref ulong hi, int bytes) {
-        if (bytes == 0) { return; }
-        if (bytes >= 16) { lo = 0; hi = 0; return; }
-        int bits = bytes * 8;
-        if (bytes >= 8) {
-            lo = hi >> (bits - 64);
-            hi = 0;
-        } else {
-            lo = (lo >> bits) | (hi << (64 - bits));
-            hi >>= bits;
         }
     }
 
@@ -1574,15 +1271,16 @@ public sealed class X64CpuEmulator {
 
     private void DecodeModRm(
         X64VirtualMemory mem,
-        int rexR,
-        int rexX,
-        int rexB,
-        int segOverride,
+        in DecodedPrefixes p,
         out bool isReg,
         out int regField,
         out int rmReg,
         out ulong addr
     ) {
+        int rexR = p.RexR;
+        int rexX = p.RexX;
+        int rexB = p.RexB;
+        int segOverride = p.SegOverride;
         byte modrm = FetchU8(mem);
         int mod = (modrm >> 6) & 3;
         regField = ((modrm >> 3) & 7) | rexR;

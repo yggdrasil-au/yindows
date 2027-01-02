@@ -1,6 +1,6 @@
 # OS Services
 
-* **Status:** Current / Phase 2 Wave 2
+* **Status:** Current / Phase 3 Wave 3
 * **Scope:** Layer 2B headless OS services (paths, Registry, accounts, sessions, time, assets, execution stubs)
 * **Primary Source Paths:** `src/OS/Paths/`, `src/OS/Registry/`, `src/OS/Accounts/`, `src/OS/Session/`, `src/OS/Time/`, `src/OS/Assets/`, `src/OS/Execution/`
 
@@ -38,9 +38,10 @@
 - `AssetSeederService.cs` scans mounted volumes for `\.yggdrasil-seed-manifest.txt` and copies any missing assets into `C:\Windows\...`.
 - `AssetService.cs` loads `segoeui.ttf` and PNG images (`<= 3840x2160`, `<= 16 MiB` ceiling) from disk, returning structured fallback results when files are missing or invalid.
 
-## Execution-Layer Placeholders
+## Execution Layer & Process Manager
 
-`src/OS/Execution/` provides honest Phase 1 seams without executing user-mode binaries:
+`src/OS/Execution/` combines bounds-safe binary inspection with pure-managed sandboxed execution (see [External Execution Runtime](./execution-runtime.md)):
 
-- `BinaryHeaderDetector.cs` (`IExecutableFormatDetector`) reads up to `4096` bytes with strict bounds checks to classify `Pe32`, `Pe32Plus`, `Elf32`, `Elf64`, and `# YAPP-MANIFEST` placeholders without throwing on truncated or malformed files.
-- `OsPersonalities.cs` (`WindowsPePersonality`, `LinuxElfPersonality`, `YggdrasilNativePersonality`, and `ExecutableDispatcher`) matches detected formats and returns `ExecutionStatus.NotExecutedInPhase1` with explicit diagnostic messages.
+- `BinaryHeaderDetector.cs` (`IExecutableFormatDetector`) reads up to `4096` bytes with strict bounds checks to classify `Wasm`, `Pe32`, `Pe32Plus`, `Elf32`, `Elf64`, and `# YAPP-MANIFEST` placeholders without throwing on truncated or malformed files.
+- `OsPersonalities.cs` (`WasmPersonality`, `WindowsPePersonality`, `LinuxElfPersonality`, `YggdrasilNativePersonality`, and `ExecutableDispatcher`) matches detected formats: `Wasm`, `Pe32Plus (x86-64)`, and `Elf64 (x86-64)` return `ExecutionStatus.Executed` while `Pe32`, `Elf32`, and `YggdrasilNativePersonality` remain `ExecutionStatus.NotExecutedInPhase1` stubs.
+- `ProcessManager.cs` (`IProcessManager`) manages PID allocation, console/GUI launch delegation, telemetry, and termination across the WebAssembly 1.0 interpreter (`Wasm/`) and shared `X64` software sandbox (`X64/`, `Win32/`, `Linux/`).

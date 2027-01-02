@@ -12,17 +12,8 @@ internal static class Win32NtApi {
     private const uint StatusSuccess = 0x0000_0000u;
     private const uint StatusInvalidParameter = 0xC000_000Du;
 
-    public static ulong Invoke(
-        Win32SandboxEnvironment env,
-        string fn,
-        ulong a1,
-        ulong a2,
-        ulong a3,
-        ulong a4,
-        ulong a5,
-        ulong a6,
-        ulong a7
-    ) {
+    internal static ulong Invoke(Win32SandboxEnvironment env, string fn, in Win32CallArgs a) {
+        ulong a1 = a.A1, a2 = a.A2, a3 = a.A3, a4 = a.A4, a5 = a.A5, a6 = a.A6, a7 = a.A7;
         X64VirtualMemory mem = env.Memory;
         switch (fn) {
             case "RtlGetVersion":

@@ -37,7 +37,7 @@ internal static class LinuxSyscallDispatcher {
     private const int ArchSetGs = 0x1001;
     private const int ArchGetGs = 0x1004;
 
-    public static long Dispatch(LinuxSandboxEnvironment env, ulong[] regs) {
+    internal static long Dispatch(LinuxSandboxEnvironment env, ulong[] regs) {
         ulong nr = regs[X64CpuEmulator.RAX];
         ulong a1 = regs[X64CpuEmulator.RDI];
         ulong a2 = regs[X64CpuEmulator.RSI];

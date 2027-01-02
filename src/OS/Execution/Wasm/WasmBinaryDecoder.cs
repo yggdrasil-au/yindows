@@ -346,7 +346,7 @@ public static class WasmBinaryDecoder {
         return value;
     }
 
-    public static void PrecomputeControlTargets(byte[] code, out int[] endTargets, out int[] elseTargets) {
+    private static void PrecomputeControlTargets(byte[] code, out int[] endTargets, out int[] elseTargets) {
         int len = code.Length;
         endTargets = new int[len];
         elseTargets = new int[len];

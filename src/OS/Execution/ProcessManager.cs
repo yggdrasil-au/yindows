@@ -137,43 +137,8 @@ public sealed class ProcessManager : IProcessManager {
         // Check whether this module exports ygg_render before allocating a PID so console
         // launches delegated to a terminal window create exactly one process entry.
         bool isGuiModule = ModuleExportsFunction(module, "ygg_render");
-        if (!isGuiModule && request.SpawnConsoleHost && _consoleHostLauncher is not null) {
-            string commandLine = BuildTerminalRunCommand(path, request.Arguments);
-            int beforeCount = _processes.Count;
-            int? termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
-            if (termWinId is int winId) {
-                ProcessRecord? spawned = null;
-                for (int i = _processes.Count - 1; i >= beforeCount; i--) {
-                    if (string.Equals(_processes[i].Info.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)) {
-                        spawned = _processes[i];
-                        break;
-                    }
-                }
-                if (spawned is not null) {
-                    spawned.Info = spawned.Info with { WindowId = winId };
-                    string okMsg = $"Launched '{name}' in PowerShell (PID {spawned.Info.Pid}, Window #{winId}).";
-                    _log?.Info(LogSource, okMsg);
-                    return new ProcessExecutionResult(true, spawned.Info, string.Empty, string.Empty, okMsg);
-                }
-
-                DateTime now = _clock.GetUtcNow();
-                ProcessInfo pendingInfo = new(
-                    -1,
-                    name,
-                    path,
-                    "WebAssembly (WASM)",
-                    ProcessKind.Console,
-                    ProcessState.Running,
-                    0,
-                    now,
-                    null,
-                    winId,
-                    0,
-                    0,
-                    $"Launched in PowerShell (Window #{winId})."
-                );
-                return new ProcessExecutionResult(true, pendingInfo, string.Empty, string.Empty, $"Launched '{name}' in PowerShell (Window #{winId}).");
-            }
+        if (!isGuiModule && TryDelegateToConsoleHost(path, name, "WebAssembly (WASM)", request, out ProcessExecutionResult delegated)) {
+            return delegated;
         }
 
         int pid = _nextPid++;
@@ -479,43 +444,8 @@ public sealed class ProcessManager : IProcessManager {
 
         // Delegate CUI console .exe launches to PowerShell terminal when requested (e.g. from File Explorer)
         // so exactly one PID is created and output appears inside a real terminal window.
-        if (!isGuiSubsystem && request.SpawnConsoleHost && _consoleHostLauncher is not null) {
-            string commandLine = BuildTerminalRunCommand(path, request.Arguments);
-            int beforeCount = _processes.Count;
-            int? termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
-            if (termWinId is int winId) {
-                ProcessRecord? spawned = null;
-                for (int i = _processes.Count - 1; i >= beforeCount; i--) {
-                    if (string.Equals(_processes[i].Info.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)) {
-                        spawned = _processes[i];
-                        break;
-                    }
-                }
-                if (spawned is not null) {
-                    spawned.Info = spawned.Info with { WindowId = winId };
-                    string okMsg = $"Launched '{name}' in PowerShell (PID {spawned.Info.Pid}, Window #{winId}).";
-                    _log?.Info(LogSource, okMsg);
-                    return new ProcessExecutionResult(true, spawned.Info, string.Empty, string.Empty, okMsg);
-                }
-
-                DateTime now = _clock.GetUtcNow();
-                ProcessInfo pending = new(
-                    -1,
-                    name,
-                    path,
-                    "Windows PE32+",
-                    ProcessKind.Console,
-                    ProcessState.Running,
-                    0,
-                    now,
-                    null,
-                    winId,
-                    0,
-                    0,
-                    $"Launched in PowerShell (Window #{winId})."
-                );
-                return new ProcessExecutionResult(true, pending, string.Empty, string.Empty, $"Launched '{name}' in PowerShell (Window #{winId}).");
-            }
+        if (!isGuiSubsystem && TryDelegateToConsoleHost(path, name, "Windows PE32+", request, out ProcessExecutionResult delegated)) {
+            return delegated;
         }
 
         Pe32PlusImage image;
@@ -620,43 +550,8 @@ public sealed class ProcessManager : IProcessManager {
         byte[] binary,
         ProcessStartRequest request
     ) {
-        if (request.SpawnConsoleHost && _consoleHostLauncher is not null) {
-            string commandLine = BuildTerminalRunCommand(path, request.Arguments);
-            int beforeCount = _processes.Count;
-            int? termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
-            if (termWinId is int winId) {
-                ProcessRecord? spawned = null;
-                for (int i = _processes.Count - 1; i >= beforeCount; i--) {
-                    if (string.Equals(_processes[i].Info.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)) {
-                        spawned = _processes[i];
-                        break;
-                    }
-                }
-                if (spawned is not null) {
-                    spawned.Info = spawned.Info with { WindowId = winId };
-                    string okMsg = $"Launched '{name}' in PowerShell (PID {spawned.Info.Pid}, Window #{winId}).";
-                    _log?.Info(LogSource, okMsg);
-                    return new ProcessExecutionResult(true, spawned.Info, string.Empty, string.Empty, okMsg);
-                }
-
-                DateTime now = _clock.GetUtcNow();
-                ProcessInfo pending = new(
-                    -1,
-                    name,
-                    path,
-                    "Linux ELF64",
-                    ProcessKind.Console,
-                    ProcessState.Running,
-                    0,
-                    now,
-                    null,
-                    winId,
-                    0,
-                    0,
-                    $"Launched in PowerShell (Window #{winId})."
-                );
-                return new ProcessExecutionResult(true, pending, string.Empty, string.Empty, $"Launched '{name}' in PowerShell (Window #{winId}).");
-            }
+        if (TryDelegateToConsoleHost(path, name, "Linux ELF64", request, out ProcessExecutionResult delegated)) {
+            return delegated;
         }
 
         Elf64Image image;
@@ -734,6 +629,61 @@ public sealed class ProcessManager : IProcessManager {
             stderr,
             statusMessage
         );
+    }
+
+    private bool TryDelegateToConsoleHost(
+        string path,
+        string name,
+        string personalityName,
+        ProcessStartRequest request,
+        out ProcessExecutionResult result
+    ) {
+        if (!request.SpawnConsoleHost || _consoleHostLauncher is null) {
+            result = default!;
+            return false;
+        }
+
+        string commandLine = BuildTerminalRunCommand(path, request.Arguments);
+        int beforeCount = _processes.Count;
+        int? termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
+        if (termWinId is not int winId) {
+            result = default!;
+            return false;
+        }
+
+        ProcessRecord? spawned = null;
+        for (int i = _processes.Count - 1; i >= beforeCount; i--) {
+            if (string.Equals(_processes[i].Info.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)) {
+                spawned = _processes[i];
+                break;
+            }
+        }
+        if (spawned is not null) {
+            spawned.Info = spawned.Info with { WindowId = winId };
+            string okMsg = $"Launched '{name}' in PowerShell (PID {spawned.Info.Pid}, Window #{winId}).";
+            _log?.Info(LogSource, okMsg);
+            result = new ProcessExecutionResult(true, spawned.Info, string.Empty, string.Empty, okMsg);
+            return true;
+        }
+
+        DateTime now = _clock.GetUtcNow();
+        ProcessInfo pending = new(
+            -1,
+            name,
+            path,
+            personalityName,
+            ProcessKind.Console,
+            ProcessState.Running,
+            0,
+            now,
+            null,
+            winId,
+            0,
+            0,
+            $"Launched in PowerShell (Window #{winId})."
+        );
+        result = new ProcessExecutionResult(true, pending, string.Empty, string.Empty, $"Launched '{name}' in PowerShell (Window #{winId}).");
+        return true;
     }
 
     private static bool ModuleExportsFunction(WasmModule module, string exportName) {

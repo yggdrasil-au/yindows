@@ -22,3 +22,12 @@ When a user uninstalls or removes a foreign application prefix:
 2. **Never delete external user documents**: Files outside the sandbox overlay (for example, documents under a user's Documents or Desktop folders that the foreign app opened, read, or explicitly saved via a user-granted file picker) are **never** classified as app leftovers and are never automatically deleted on uninstall.
 
 This strict boundary prevents data loss while guaranteeing that foreign installers cannot leave hidden residue in the host operating system.
+
+## Execution Backends: Software x64 Sandbox vs. Planned Native Ring-3 x64
+
+The compatibility prefix layout (`C:\Yindows\Compat\Windows\<SandboxId>\` and `C:\Yindows\Compat\Linux\<SandboxId>\`), binary loaders, private Registry hive (`reg\sandbox.reg`), and API/syscall dispatchers are decoupled from how guest CPU instructions execute:
+
+- **Today (`SoftwareX64` — Implemented)**: `X64CpuEmulator` and `X64VirtualMemory` interpret guest `x86-64` instructions inside Ring 0 with strict bounds checks and instruction fuel limits.
+- **Planned (`NativeRing3X64` — Phase 3 Waves 5–6)**: Once Layer-1 hardware Ring-3 isolation, per-process MMU page tables, and `SYSCALL`/`SYSRET` land, unmodified `x86-64` ELF64 and PE32+ binaries will run directly on the CPU in Ring 3 while keeping the exact same `Compat\` overlays, handle scoping, and API/syscall dispatchers. `SoftwareX64` remains available for host-side `dotnet test` CI and cross-architecture fallback.
+
+See [Privilege Isolation and Syscall Boundaries](./privilege-isolation-and-syscalls.md) and [Phase 3 Milestone Tracker](../active/phase-3-tracker.md) for the transition plan.

@@ -334,56 +334,53 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
     }
 
     public ulong InvokeImport(string dllName, string funcName, ulong[] regs, ulong rsp) {
-        ulong a1 = regs[1];
-        ulong a2 = regs[2];
-        ulong a3 = regs[8];
-        ulong a4 = regs[9];
-        ulong a5 = SafeReadStackArg(rsp, 0x28);
-        ulong a6 = SafeReadStackArg(rsp, 0x30);
-        ulong a7 = SafeReadStackArg(rsp, 0x38);
-        ulong a8 = SafeReadStackArg(rsp, 0x40);
-        ulong a9 = SafeReadStackArg(rsp, 0x48);
+        Win32CallArgs call = new(
+            regs[1],
+            regs[2],
+            regs[8],
+            regs[9],
+            SafeReadStackArg(rsp, 0x28),
+            SafeReadStackArg(rsp, 0x30),
+            SafeReadStackArg(rsp, 0x38),
+            SafeReadStackArg(rsp, 0x40),
+            SafeReadStackArg(rsp, 0x48)
+        );
 
         string dll = dllName.ToLowerInvariant();
         if (dll.StartsWith("ntdll", StringComparison.Ordinal)) {
-            return Win32NtApi.Invoke(this, funcName, a1, a2, a3, a4, a5, a6, a7);
+            return Win32NtApi.Invoke(this, funcName, in call);
+        }
+        if (dll.StartsWith("api-ms-win-core-registry", StringComparison.Ordinal)
+            || dll.StartsWith("api-ms-win-security", StringComparison.Ordinal)
+            || dll.StartsWith("advapi32", StringComparison.Ordinal)
+            || dll.StartsWith("bcrypt", StringComparison.Ordinal)) {
+            return Win32AdvapiApi.Invoke(this, funcName, in call);
         }
         if (dll.StartsWith("kernel32", StringComparison.Ordinal)
             || dll.StartsWith("kernelbase", StringComparison.Ordinal)
-            || dll.StartsWith("api-ms-win-core-registry", StringComparison.Ordinal)
-            || dll.StartsWith("api-ms-win-security", StringComparison.Ordinal)) {
-            if (dll.StartsWith("api-ms-win-core-registry", StringComparison.Ordinal)
-                || dll.StartsWith("api-ms-win-security", StringComparison.Ordinal)) {
-                return Win32UserAdvapiCrtApi.InvokeAdvapiOrBcrypt(this, funcName, a1, a2, a3, a4, a5, a6, a7, a8, a9);
-            }
-            return Win32Kernel32Api.Invoke(this, funcName, a1, a2, a3, a4, a5, a6, a7);
-        }
-        if (dll.StartsWith("api-ms-win-core-", StringComparison.Ordinal)) {
-            return Win32Kernel32Api.Invoke(this, funcName, a1, a2, a3, a4, a5, a6, a7);
-        }
-        if (dll.StartsWith("advapi32", StringComparison.Ordinal) || dll.StartsWith("bcrypt", StringComparison.Ordinal)) {
-            return Win32UserAdvapiCrtApi.InvokeAdvapiOrBcrypt(this, funcName, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+            || dll.StartsWith("api-ms-win-core-", StringComparison.Ordinal)) {
+            return Win32Kernel32Api.Invoke(this, funcName, call.A1, call.A2, call.A3, call.A4, call.A5, call.A6, call.A7);
         }
         if (dll.StartsWith("shlwapi", StringComparison.Ordinal)) {
-            return Win32ExtraApi.InvokeShlwapi(this, funcName, a1, a2, a3, a4);
+            return Win32ExtraApi.InvokeShlwapi(this, funcName, call.A1, call.A2, call.A3, call.A4);
         }
         if (dll.StartsWith("shell32", StringComparison.Ordinal)) {
-            return Win32ExtraApi.InvokeShell32(this, funcName, a1, a2, a3, a4, a5);
+            return Win32ExtraApi.InvokeShell32(this, funcName, call.A1, call.A2, call.A3, call.A4, call.A5);
         }
         if (dll.StartsWith("winmm", StringComparison.Ordinal)) {
-            return Win32ExtraApi.InvokeWinmm(this, funcName, a1, a2);
+            return Win32ExtraApi.InvokeWinmm(this, funcName, call.A1, call.A2);
         }
         if (dll.StartsWith("ole32", StringComparison.Ordinal)) {
-            return Win32ExtraApi.InvokeOle32(this, funcName, a1, a2);
+            return Win32ExtraApi.InvokeOle32(this, funcName, call.A1, call.A2);
         }
         if (dll.StartsWith("version", StringComparison.Ordinal)) {
-            return Win32ExtraApi.InvokeVersion(this, funcName, a1, a2, a3, a4);
+            return Win32ExtraApi.InvokeVersion(this, funcName, call.A1, call.A2, call.A3, call.A4);
         }
         if (dll.StartsWith("psapi", StringComparison.Ordinal)) {
-            return Win32ExtraApi.InvokePsapi(this, funcName, a1, a2, a3);
+            return Win32ExtraApi.InvokePsapi(this, funcName, call.A1, call.A2, call.A3);
         }
         if (dll.StartsWith("ws2_32", StringComparison.Ordinal)) {
-            return Win32ExtraApi.InvokeWs2_32(this, funcName, a1, a2, a3);
+            return Win32ExtraApi.InvokeWs2_32(this, funcName, call.A1, call.A2, call.A3);
         }
         if (dll.StartsWith("uxtheme", StringComparison.Ordinal)) {
             return Win32ExtraApi.InvokeUxTheme(funcName);
@@ -393,13 +390,13 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
         }
         if (dll.StartsWith("user32", StringComparison.Ordinal)
             || dll.StartsWith("gdi32", StringComparison.Ordinal)) {
-            return Win32UserAdvapiCrtApi.InvokeUserOrGdi(this, funcName, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+            return Win32UserGdiApi.Invoke(this, funcName, in call);
         }
         if (dll.StartsWith("msvcrt", StringComparison.Ordinal)
             || dll.StartsWith("ucrtbase", StringComparison.Ordinal)
             || dll.StartsWith("vcruntime", StringComparison.Ordinal)
             || dll.StartsWith("api-ms-win-crt-", StringComparison.Ordinal)) {
-            return Win32UserAdvapiCrtApi.InvokeCrt(this, funcName, a1, a2, a3, a4, a5, a6, a7);
+            return Win32CrtApi.Invoke(this, funcName, in call);
         }
 
         throw new Win32TrapException($"Unsupported Win32 import '{dllName}!{funcName}'.");
@@ -548,7 +545,7 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
         }
     }
 
-    internal ulong SafeReadStackArg(ulong rsp, ulong offset) {
+    private ulong SafeReadStackArg(ulong rsp, ulong offset) {
         try {
             return _memory.ReadU64(rsp + offset);
         } catch (X64TrapException) {

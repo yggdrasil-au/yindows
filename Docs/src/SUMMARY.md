@@ -10,7 +10,7 @@
 - [Pre-OS Boot Menu and Shell](./current/preos.md)
 - [OS Services (Registry, Accounts, Time, Execution)](./current/os-services.md)
 - [Yggdrasil PowerShell 7 Engine](./current/powershell.md)
-- [External Execution Runtime (WebAssembly)](./current/execution-runtime.md)
+- [External Execution Runtime (WASM, Win32 & Linux)](./current/execution-runtime.md)
 - [Graphical Shell and Compositor](./current/ui-shell.md)
 - [OS & Application Feature Matrix and Gaps](./current/feature-matrix.md)
 
@@ -19,6 +19,7 @@
 - [Active Work Overview](./active/README.md)
 - [Phase 1 Milestone Tracker](./active/phase-1-tracker.md)
 - [Phase 2 Milestone Tracker](./active/phase-2-tracker.md)
+- [Phase 3 Milestone Tracker](./active/phase-3-tracker.md)
 - [Asset Staging and Fallbacks](./active/asset-staging-and-fallbacks.md)
 
 # Part III — Architecture & Contracts
@@ -49,6 +50,7 @@
 
 - [Documentation Lifecycle and Drift Policy](./specs/doc-lifecycle-and-drift-policy.md)
 - [Coding Standards](./specs/coding-standards.md)
+- [Code Quality Analysis (CodebaseAnalyzer)](./specs/code-quality-analysis.md)
 - [EGM Specification Index](./specs/egm/README.md)
   - [Phase 1: Modular Foundation & Minimal Windows 10 Visual Shell (RFC)](./specs/egm/phase-1/concepts-brief.md)
   - [Phase 1: Formal Design Specification](./specs/egm/phase-1/design-spec.md)
