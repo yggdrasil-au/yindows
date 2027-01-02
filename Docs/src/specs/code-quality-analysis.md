@@ -122,19 +122,50 @@ Scanned before the Steps 2.1–2.4 refactors:
 - `dotnet test tests/Yggdrasil.Core.Tests/Yggdrasil.Core.Tests.csproj --no-restore`: `142/142` passed, `0` failed.
 - Note: `src/OS/Execution/` `--functions` still reports expected cross-folder false positives (`ProcessManager.*`, `ExecutableDispatcher.*`, `BinaryHeaderDetector.InspectFile`, `IOsPersonality.Dispatch`, etc.) because their callers reside outside `src/OS/Execution/`.
 
-## 5. Prioritized Refactoring Backlog
+## 5. Second Refactor Pass (P3-W3.5 Completion + Ring-3 Seam)
 
-Remaining high-impact hotspots identified by the baseline scan (excluding already-split files):
+### Changes Applied
+
+1. **Split `Win32Kernel32Api.cs` (1,196 LOC, complexity 517, depth 7)**:
+   - Partitioned into 5 focused subsystem handlers under 550 LOC each: `Win32Kernel32IoApi.cs` (console/pipes/mappings), `Win32Kernel32FileApi.cs` (files/dirs/find/paths), `Win32Kernel32ProcessApi.cs` (process/module/env/locale), `Win32Kernel32MemoryApi.cs` (heap/VirtualAlloc/TLS), and `Win32Kernel32SystemApi.cs` (time/sync/strings), routed through thin `Win32Kernel32Api.Invoke(..., in Win32CallArgs)`.
+   - Extracted `BuildFindEntries`, `TryGetFileLength`, and `ExpandEnvVars`, reducing `src/OS/Execution/` max block depth from `7` to `5` (`0` `[DEEP NESTING]` findings).
+   - Updated `Win32SandboxEnvironment`, `Win32NtApi`, and `Win32CrtApi` call sites to pass `in Win32CallArgs`.
+2. **Split `LinuxSyscallDispatcher.cs` (957 LOC, complexity 247)**:
+   - Partitioned into `LinuxFileSyscalls.cs` (fd/pipe/I/O), `LinuxPathSyscalls.cs` (`stat`/`statx`/`statfs`/dirs/paths), and `LinuxProcessMemorySyscalls.cs` (mmap/brk/mremap/TLS/process/time/stubs) behind a thin errno/constants router.
+3. **Ring-3 Dual-Backend Contracts & Adapters**:
+   - Added `Contracts/OS/ExecutionBackendContracts.cs` (`IAddressSpace`, `IHandleTable`, `ISyscallGate`), `OS/Execution/X64/X64ExecutionBackend.cs` (`IX64ExecutionBackend`, `SoftwareX64ExecutionBackend`), `OS/Execution/ProcessHandleTable.cs`, and `OS/Execution/X64SoftwareAddressSpace.cs`.
+   - Wired `IX64ExecutionBackend` into `ProcessManager` with `ActiveX64BackendInfo`.
+4. **Portable Sub-Module Isolation & Cosmos `3.0.111`**:
+   - Upgraded `Cosmos.Sdk` / `Cosmos.Kernel` / `Cosmos.Kernel.System` from `3.0.101` to `3.0.111` and refreshed `Cosmos-References.md`.
+   - Extended `tools/VerifyArchitecture.ps1` with strict no-Cosmos and sub-module isolation rules for `OS.Execution.{X64,Wasm,Win32,Linux}`, `OS.PowerShell`, and `OS.Paths`.
+
+### Before vs. After Metrics (Pass 2)
+
+| Metric | `src/` Before | `src/` After | `Execution/` Before | `Execution/` After |
+| :--- | ---: | ---: | ---: | ---: |
+| C# Files Scanned | 121 | 133 | 27 | 38 |
+| Total / Code Lines | 52,592 / 45,939 | 53,390 / 46,611 | 12,043 / 10,937 | 12,762 / 11,540 |
+| Deepest Block Level | 7 | 7 | **7** | **5** (`0` findings) |
+| Max Syntax Complexity | **517** | **256** | **517** | **256** |
+| Largest Param Count | 11 | 11 | 9 | 9 |
+| Large Files (`>600` LOC) | 29 | **27** | 6 | **4** |
+| Public / Internal / Private | 930 / 47 / 939 | 955 / 69 / 960 | 119 / 41 / 204 | 133 / 63 / 225 |
+| Potential Unused (`--functions`) | — | — | 36 | 46* |
+| Over-exposed (`--functions`) | — | — | 74 | 76* |
+
+*\*New `IAddressSpace`/`IHandleTable`/`IX64ExecutionBackend` public contract members are called from outside `src/OS/Execution/` (including unit tests and future Ring-3 backends).*
+
+## 6. Prioritized Refactoring Backlog
+
+Remaining high-impact hotspots identified after Pass 2 (completed `Win32Kernel32Api.cs` and `LinuxSyscallDispatcher.cs` removed):
 
 | Priority | File | Size / Depth / Top Complexity | Suggested Next Refactor |
 | :---: | :--- | :--- | :--- |
-| 1 | `src/OS/Execution/Win32/Win32Kernel32Api.cs` | 1,196 LOC, depth 7, `Invoke` complexity 517 (262 cases) | Partition by subsystem (file I/O, memory/heap, process/thread, sync/TLS, console/env) with `in Win32CallArgs`. |
-| 2 | `src/OS/Execution/Linux/LinuxSyscallDispatcher.cs` | 957 LOC, `Dispatch` complexity 247 (179 cases), `SysRead` 25, `SysWrite` 22, `SysOpenAt` 21 | Split syscall categories (`fs`, `mm`, `proc`, `time/net`) into focused internal helpers. |
-| 3 | `src/Kernel/Storage/KernelDiskManagementService.cs` | 901 LOC, depth 7, `ProbeFixedOrRemovableDrive` 51, `GetDetailedDiskInventory` 46 | Flatten nested partition/volume probing with early returns and extracted helpers. |
-| 4 | `src/Contracts/Kernel/DriveLetterPolicy.cs` | Depth 6, `Resolve` complexity 59 | Extract rule phases (existing boot letter, persistent metadata, fallback assignment). |
-| 5 | `src/Kernel/Vfs/YindowsIO.cs` | 2,487 LOC (6 classes), depth 6, `AssignLetters` 44 | Separate volume manager, path helpers, and filesystem facade into individual files. |
-| 6 | `src/Apps/FileExplorer/FileExplorerClient.cs` | 2,238 LOC, 14 complex methods (`RenderControls` 53, `HandleKeyboard` 42) | Split rendering, input handling, and file operations into partial files or view helpers. |
-| 7 | `src/Apps/Settings/SettingsClient.cs` | 1,968 LOC (`ExecuteButtonAction` 51, `Update` 35) | Split settings pages (`Display`, `Personalization`, `Accounts`, `Time`) into partial files. |
-| 8 | `src/PreOs/Shell/PreOsShell.cs` | 1,775 LOC | Group shell command families into modular command handlers. |
-| 9 | `src/UI/Desktop/DesktopView.cs` | 1,488 LOC, depth 6, `Update` complexity 70 | Separate taskbar, start menu, and desktop icon hit-testing/rendering. |
-| 10 | `src/OS/PowerShell/PsBuiltInCmdlets.cs` | 1,429 LOC, depth 6 | Split cmdlets by noun family (filesystem, registry, process/execution, system). |
+| 1 | `src/Kernel/Storage/KernelDiskManagementService.cs` | 901 LOC, depth 7, `ProbeFixedOrRemovableDrive` 51, `GetDetailedDiskInventory` 46 | Flatten nested partition/volume probing with early returns and extracted helpers. |
+| 2 | `src/Contracts/Kernel/DriveLetterPolicy.cs` | Depth 6, `Resolve` complexity 59 | Extract rule phases (existing boot letter, persistent metadata, fallback assignment). |
+| 3 | `src/Kernel/Vfs/YindowsIO.cs` | 2,487 LOC (6 classes), depth 6, `AssignLetters` 44 | Separate volume manager, path helpers, and filesystem facade into individual files. |
+| 4 | `src/Apps/FileExplorer/FileExplorerClient.cs` | 2,238 LOC, 14 complex methods (`RenderControls` 53, `HandleKeyboard` 42) | Split rendering, input handling, and file operations into partial files or view helpers. |
+| 5 | `src/Apps/Settings/SettingsClient.cs` | 1,968 LOC (`ExecuteButtonAction` 51, `Update` 35) | Split settings pages (`Display`, `Personalization`, `Accounts`, `Time`) into partial files. |
+| 6 | `src/PreOs/Shell/PreOsShell.cs` | 1,775 LOC | Group shell command families into modular command handlers. |
+| 7 | `src/UI/Desktop/DesktopView.cs` | 1,488 LOC, depth 6, `Update` complexity 70 | Separate taskbar, start menu, and desktop icon hit-testing/rendering. |
+| 8 | `src/OS/PowerShell/PsBuiltInCmdlets.cs` | 1,429 LOC, depth 6 | Split cmdlets by noun family (filesystem, registry, process/execution, system). |

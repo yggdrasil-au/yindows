@@ -52,7 +52,7 @@ internal static class Win32NtApi {
             }
 
             case "NtClose":
-                return Win32Kernel32Api.Invoke(env, "CloseHandle", a1, 0, 0, 0, 0, 0, 0) != 0
+                return Win32Kernel32Api.Invoke(env, "CloseHandle", in a) != 0
                     ? StatusSuccess
                     : 0xC000_0008u; // STATUS_INVALID_HANDLE
 
@@ -115,7 +115,7 @@ internal static class Win32NtApi {
 
             default:
                 // Fall back to kernel32 for shared RtlMoveMemory/RtlCopyMemory/RtlZeroMemory/RtlFillMemory.
-                return Win32Kernel32Api.Invoke(env, fn, a1, a2, a3, a4, a5, a6, a7);
+                return Win32Kernel32Api.Invoke(env, fn, in a);
         }
     }
 }

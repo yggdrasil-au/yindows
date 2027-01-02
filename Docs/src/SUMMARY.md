@@ -30,6 +30,7 @@
 - [Registry and Local Accounts](./architecture/registry-and-accounts.md)
 - [UI Compositor and Isolated Screens](./architecture/ui-compositor-and-screens.md)
 - [Execution-Layer Boundaries](./architecture/execution-layer-boundaries.md)
+- [Reusable Modules and Portability Tiers](./architecture/reusable-modules.md)
 - [Architecture Decision Records](./architecture/adr/README.md)
   - [ADR-0001: Layered Kernel Architecture](./architecture/adr/0001-layered-kernel-architecture.md)
   - [ADR-0002: Window Manager and App Isolation](./architecture/adr/0002-window-manager-and-app-isolation.md)

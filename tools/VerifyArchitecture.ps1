@@ -103,8 +103,33 @@ function Get-LayerKey {
         }
         return 'Apps'
     }
+    if ($top -eq 'OS' -and $parts.Length -ge 2) {
+        if ($parts[1] -eq 'Execution' -and $parts.Length -ge 3) {
+            $execSub = $parts[2]
+            if ($execSub -in @('X64', 'Wasm', 'Win32', 'Linux')) {
+                return "OS.Execution.$execSub"
+            }
+        }
+        if ($parts[1] -in @('PowerShell', 'Paths')) {
+            return "OS.$($parts[1])"
+        }
+    }
 
     return $top
+}
+
+function Test-NoCosmosLayer {
+    param([string]$LayerKey)
+
+    return $LayerKey -in @(
+        'Contracts',
+        'OS.Execution.X64',
+        'OS.Execution.Wasm',
+        'OS.Execution.Win32',
+        'OS.Execution.Linux',
+        'OS.PowerShell',
+        'OS.Paths'
+    )
 }
 
 function Test-AllowedYggdrasilTarget {
@@ -139,6 +164,29 @@ function Test-AllowedYggdrasilTarget {
         }
         'OS' {
             return $targetTop -eq 'Contracts' -or $targetTop -eq 'Kernel' -or $targetTop -eq 'OS'
+        }
+        'OS.Execution.X64' {
+            return $TargetNamespace -eq 'yggdrasilKernel.OS.Execution.X64' -or $TargetNamespace.StartsWith('yggdrasilKernel.OS.Execution.X64.', [System.StringComparison]::Ordinal)
+        }
+        'OS.Execution.Wasm' {
+            return $TargetNamespace -eq 'yggdrasilKernel.OS.Execution.Wasm' -or $TargetNamespace.StartsWith('yggdrasilKernel.OS.Execution.Wasm.', [System.StringComparison]::Ordinal)
+        }
+        'OS.Paths' {
+            return $TargetNamespace -eq 'yggdrasilKernel.OS.Paths' -or $TargetNamespace.StartsWith('yggdrasilKernel.OS.Paths.', [System.StringComparison]::Ordinal)
+        }
+        'OS.Execution.Win32' {
+            return $targetTop -eq 'Contracts' -or
+                $TargetNamespace -eq 'yggdrasilKernel.OS.Execution.X64' -or $TargetNamespace.StartsWith('yggdrasilKernel.OS.Execution.X64.', [System.StringComparison]::Ordinal) -or
+                $TargetNamespace -eq 'yggdrasilKernel.OS.Execution.Win32' -or $TargetNamespace.StartsWith('yggdrasilKernel.OS.Execution.Win32.', [System.StringComparison]::Ordinal)
+        }
+        'OS.Execution.Linux' {
+            return $targetTop -eq 'Contracts' -or
+                $TargetNamespace -eq 'yggdrasilKernel.OS.Execution.X64' -or $TargetNamespace.StartsWith('yggdrasilKernel.OS.Execution.X64.', [System.StringComparison]::Ordinal) -or
+                $TargetNamespace -eq 'yggdrasilKernel.OS.Execution.Linux' -or $TargetNamespace.StartsWith('yggdrasilKernel.OS.Execution.Linux.', [System.StringComparison]::Ordinal)
+        }
+        'OS.PowerShell' {
+            return $targetTop -eq 'Contracts' -or
+                $TargetNamespace -eq 'yggdrasilKernel.OS.PowerShell' -or $TargetNamespace.StartsWith('yggdrasilKernel.OS.PowerShell.', [System.StringComparison]::Ordinal)
         }
         'UI.Core' {
             return $targetTop -eq 'Contracts' -or $targetTop -eq 'Kernel' -or $targetUiSub -eq 'UI.Core'
@@ -249,8 +297,8 @@ foreach ($file in ($files | Sort-Object FullName -Unique)) {
 
         if ($trimmed -match '^(?:global\s+)?using\s+(?:static\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s*=\s*)?(?:global::)?([A-Za-z_][A-Za-z0-9_.]*)\s*;') {
             $imported = $Matches[1]
-            if ($sourceLayer -eq 'Contracts' -and ($imported -ceq 'Cosmos' -or $imported.StartsWith('Cosmos.', [System.StringComparison]::Ordinal))) {
-                $violations.Add("${fullPath}:${lineNumber}: [DAG] Layer 'Contracts' must not import Cosmos namespace '$imported'.")
+            if ((Test-NoCosmosLayer -LayerKey $sourceLayer) -and ($imported -ceq 'Cosmos' -or $imported.StartsWith('Cosmos.', [System.StringComparison]::Ordinal))) {
+                $violations.Add("${fullPath}:${lineNumber}: [DAG] Layer '$sourceLayer' must not import Cosmos namespace '$imported'.")
             }
             if ($imported -ceq 'yggdrasilKernel' -or $imported.StartsWith('yggdrasilKernel.', [System.StringComparison]::Ordinal)) {
                 if (-not (Test-AllowedYggdrasilTarget -SourceLayer $sourceLayer -TargetNamespace $imported)) {
@@ -277,8 +325,8 @@ foreach ($file in ($files | Sort-Object FullName -Unique)) {
         $qualifiedMatches = [regex]::Matches($codeLine, '\b(?:global::)?((?:yggdrasilKernel|Cosmos)\.[A-Za-z_][A-Za-z0-9_.]*)')
         foreach ($m in $qualifiedMatches) {
             $qualified = $m.Groups[1].Value
-            if ($sourceLayer -eq 'Contracts' -and $qualified.StartsWith('Cosmos.', [System.StringComparison]::Ordinal)) {
-                $violations.Add("${fullPath}:${lineNumber}: [DAG] Layer 'Contracts' must not reference Cosmos symbol '$qualified'.")
+            if ((Test-NoCosmosLayer -LayerKey $sourceLayer) -and $qualified.StartsWith('Cosmos.', [System.StringComparison]::Ordinal)) {
+                $violations.Add("${fullPath}:${lineNumber}: [DAG] Layer '$sourceLayer' must not reference Cosmos symbol '$qualified'.")
             } elseif ($qualified.StartsWith('yggdrasilKernel.', [System.StringComparison]::Ordinal)) {
                 $nsCandidate = $qualified
                 $parts = $nsCandidate -split '\.'

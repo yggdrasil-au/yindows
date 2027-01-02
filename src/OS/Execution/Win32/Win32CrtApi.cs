@@ -271,9 +271,9 @@ internal static class Win32CrtApi {
                 return (byte)a.A1;
             }
             case "remove":
-                return Win32Kernel32Api.Invoke(env, "DeleteFileA", a.A1, 0, 0, 0, 0, 0, 0) != 0 ? 0UL : unchecked((ulong)(-1L));
+                return Win32Kernel32Api.Invoke(env, "DeleteFileA", in a) != 0 ? 0UL : unchecked((ulong)(-1L));
             case "rename":
-                return Win32Kernel32Api.Invoke(env, "MoveFileA", a.A1, a.A2, 0, 0, 0, 0, 0) != 0 ? 0UL : unchecked((ulong)(-1L));
+                return Win32Kernel32Api.Invoke(env, "MoveFileA", in a) != 0 ? 0UL : unchecked((ulong)(-1L));
 
             // --- ctype & wide string helpers ---
             case "isalpha": { char c = (char)(byte)a.A1; return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) ? 1UL : 0UL; }
@@ -325,13 +325,13 @@ internal static class Win32CrtApi {
                 mem.WriteAsciiZBounded(a.A1, env.CurrentDir, Math.Max(4, unchecked((int)a.A2)));
                 return a.A1;
             case "_chdir":
-                return Win32Kernel32Api.Invoke(env, "SetCurrentDirectoryA", a.A1, 0, 0, 0, 0, 0, 0) != 0 ? 0UL : unchecked((ulong)(-1L));
+                return Win32Kernel32Api.Invoke(env, "SetCurrentDirectoryA", in a) != 0 ? 0UL : unchecked((ulong)(-1L));
             case "_mkdir":
-                return Win32Kernel32Api.Invoke(env, "CreateDirectoryA", a.A1, 0, 0, 0, 0, 0, 0) != 0 ? 0UL : unchecked((ulong)(-1L));
+                return Win32Kernel32Api.Invoke(env, "CreateDirectoryA", in a) != 0 ? 0UL : unchecked((ulong)(-1L));
             case "_rmdir":
-                return Win32Kernel32Api.Invoke(env, "RemoveDirectoryA", a.A1, 0, 0, 0, 0, 0, 0) != 0 ? 0UL : unchecked((ulong)(-1L));
+                return Win32Kernel32Api.Invoke(env, "RemoveDirectoryA", in a) != 0 ? 0UL : unchecked((ulong)(-1L));
             case "_access":
-                return Win32Kernel32Api.Invoke(env, "GetFileAttributesA", a.A1, 0, 0, 0, 0, 0, 0) != 0xFFFF_FFFFu ? 0UL : unchecked((ulong)(-1L));
+                return Win32Kernel32Api.Invoke(env, "GetFileAttributesA", in a) != 0xFFFF_FFFFu ? 0UL : unchecked((ulong)(-1L));
 
             default:
                 throw new Win32TrapException($"Unimplemented CRT import '{fn}'.");

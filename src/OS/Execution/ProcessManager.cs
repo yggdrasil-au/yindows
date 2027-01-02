@@ -35,6 +35,7 @@ public sealed class ProcessManager : IProcessManager {
     private readonly IExecutableFormatDetector _detector;
     private readonly IWindowManager? _windowManager;
     private readonly IKernelLog? _log;
+    private readonly IX64ExecutionBackend _x64Backend;
     private IConsoleHostLauncher? _consoleHostLauncher;
     private readonly List<ProcessRecord> _processes = new();
     private int _nextPid = 100;
@@ -46,7 +47,8 @@ public sealed class ProcessManager : IProcessManager {
         IExecutableFormatDetector detector,
         IWindowManager? windowManager = null,
         IKernelLog? log = null,
-        IConsoleHostLauncher? consoleHostLauncher = null
+        IConsoleHostLauncher? consoleHostLauncher = null,
+        IX64ExecutionBackend? x64Backend = null
     ) {
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         _volumes = volumes ?? throw new ArgumentNullException(nameof(volumes));
@@ -55,7 +57,19 @@ public sealed class ProcessManager : IProcessManager {
         _windowManager = windowManager;
         _log = log;
         _consoleHostLauncher = consoleHostLauncher;
+        _x64Backend = x64Backend ?? new SoftwareX64ExecutionBackend();
+        ActiveX64BackendInfo = new ExecutionBackendInfo(
+            _x64Backend.IsHardwareIsolated ? ExecutionBackendKind.NativeRing3X64 : ExecutionBackendKind.SoftwareX64,
+            _x64Backend.Name,
+            _x64Backend.IsHardwareIsolated,
+            true,
+            _x64Backend.IsHardwareIsolated
+                ? "Hardware Ring-3 execution backend active."
+                : "Pure-managed fuel-limited x86-64 software backend active."
+        );
     }
+
+    public ExecutionBackendInfo ActiveX64BackendInfo { get; }
 
     public void SetConsoleHostLauncher(IConsoleHostLauncher? launcher) {
         _consoleHostLauncher = launcher;
@@ -496,35 +510,37 @@ public sealed class ProcessManager : IProcessManager {
             image
         );
 
-        X64CpuEmulator cpu = new();
-        sandbox.AttachCpu(cpu);
-        int exitCode = 0;
-        ProcessState finalState = ProcessState.Exited;
+        X64ExecutionRequest execRequest = new(
+            image.EntryPointVa,
+            image.Memory.InitialRsp,
+            PushReturnSentinel: true,
+            MaxInstructions: Math.Max(1000, request.MaxFuel)
+        );
+        X64ExecutionOutcome outcome = _x64Backend.Execute(image.Memory, execRequest, sandbox, sandbox.AttachCpu);
+        int exitCode = outcome.ExitCode;
+        ProcessState finalState;
         string statusMessage;
 
-        try {
-            exitCode = cpu.Run(image.Memory, image.EntryPointVa, image.Memory.InitialRsp, sandbox, pushReturnSentinel: true, Math.Max(1000, request.MaxFuel));
-            statusMessage = sandbox.OpenedWindowId is int winId
-                ? $"Running GUI dialog in window #{winId}."
-                : $"Exited with code {exitCode}.";
-            if (sandbox.OpenedWindowId.HasValue) {
-                finalState = ProcessState.Running;
-            }
-        } catch (X64TrapException ex) {
-            exitCode = -1;
+        if (outcome.Trapped) {
             finalState = ProcessState.Trapped;
-            statusMessage = $"Win32 trap: {ex.Message}";
-            _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {ex.Message}");
+            statusMessage = $"Win32 trap: {outcome.TrapReason}";
+            _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {outcome.TrapReason}");
+        } else if (sandbox.OpenedWindowId is int winId) {
+            finalState = ProcessState.Running;
+            statusMessage = $"Running GUI dialog in window #{winId}.";
+        } else {
+            finalState = ProcessState.Exited;
+            statusMessage = $"Exited with code {exitCode}.";
         }
 
-        record.AccumulatedInstructions = cpu.InstructionsExecuted;
+        record.AccumulatedInstructions = outcome.InstructionsExecuted;
         record.Info = record.Info with {
             Kind = sandbox.OpenedWindowId.HasValue ? ProcessKind.Gui : record.Info.Kind,
             State = finalState,
             ExitCode = exitCode,
             ExitedUtc = finalState == ProcessState.Running ? null : _clock.GetUtcNow(),
             WindowId = sandbox.OpenedWindowId,
-            InstructionsExecuted = cpu.InstructionsExecuted,
+            InstructionsExecuted = outcome.InstructionsExecuted,
             LinearMemoryBytes = image.Memory.TotalAllocatedBytes,
             LastStatusMessage = statusMessage,
         };
@@ -534,7 +550,7 @@ public sealed class ProcessManager : IProcessManager {
             stderr = statusMessage + "\n";
         }
 
-        _log?.Info(LogSource, $"PID {pid} ({name}) [Win32] {statusMessage} ({cpu.InstructionsExecuted} insns).");
+        _log?.Info(LogSource, $"PID {pid} ({name}) [Win32/{_x64Backend.Name}] {statusMessage} ({outcome.InstructionsExecuted} insns).");
         return new ProcessExecutionResult(
             finalState == ProcessState.Exited || finalState == ProcessState.Running,
             record.Info,
@@ -591,27 +607,32 @@ public sealed class ProcessManager : IProcessManager {
             _clock
         );
 
-        X64CpuEmulator cpu = new();
-        int exitCode = 0;
-        ProcessState finalState = ProcessState.Exited;
+        X64ExecutionRequest execRequest = new(
+            image.EntryPointVa,
+            image.InitialRsp,
+            PushReturnSentinel: false,
+            MaxInstructions: Math.Max(1000, request.MaxFuel)
+        );
+        X64ExecutionOutcome outcome = _x64Backend.Execute(image.Memory, execRequest, sandbox);
+        int exitCode = outcome.ExitCode;
+        ProcessState finalState;
         string statusMessage;
 
-        try {
-            exitCode = cpu.Run(image.Memory, image.EntryPointVa, image.InitialRsp, sandbox, pushReturnSentinel: false, Math.Max(1000, request.MaxFuel));
-            statusMessage = $"Exited with code {exitCode}.";
-        } catch (X64TrapException ex) {
-            exitCode = -1;
+        if (outcome.Trapped) {
             finalState = ProcessState.Trapped;
-            statusMessage = $"Linux trap: {ex.Message}";
-            _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {ex.Message}");
+            statusMessage = $"Linux trap: {outcome.TrapReason}";
+            _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {outcome.TrapReason}");
+        } else {
+            finalState = ProcessState.Exited;
+            statusMessage = $"Exited with code {exitCode}.";
         }
 
-        record.AccumulatedInstructions = cpu.InstructionsExecuted;
+        record.AccumulatedInstructions = outcome.InstructionsExecuted;
         record.Info = record.Info with {
             State = finalState,
             ExitCode = exitCode,
             ExitedUtc = _clock.GetUtcNow(),
-            InstructionsExecuted = cpu.InstructionsExecuted,
+            InstructionsExecuted = outcome.InstructionsExecuted,
             LinearMemoryBytes = image.Memory.TotalAllocatedBytes,
             LastStatusMessage = statusMessage,
         };
@@ -621,7 +642,7 @@ public sealed class ProcessManager : IProcessManager {
             stderr = statusMessage + "\n";
         }
 
-        _log?.Info(LogSource, $"PID {pid} ({name}) [Linux] {statusMessage} ({cpu.InstructionsExecuted} insns).");
+        _log?.Info(LogSource, $"PID {pid} ({name}) [Linux/{_x64Backend.Name}] {statusMessage} ({outcome.InstructionsExecuted} insns).");
         return new ProcessExecutionResult(
             finalState == ProcessState.Exited,
             record.Info,

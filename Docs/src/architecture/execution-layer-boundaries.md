@@ -44,11 +44,13 @@ IExecutableFormatDetector    IOsPersonality[]
 
 `WasmPersonality` (Wave 1), `WindowsPePersonality` for `PE32+ (x86-64)` (Waves 2–3), and `LinuxElfPersonality` for `ELF64 (x86-64)` (Wave 3) return `ExecutionStatus.Executed` and delegate runtime execution to `ProcessManager` (`WasmInterpreter` or the shared `X64CpuEmulator` + `X64VirtualMemory`). Remaining stub personalities (`Pe32`, `Elf32`, `YggdrasilNativePersonality`) return `ExecutionStatus.NotExecutedInPhase1`.
 
-## Planned Dual-Backend Seam (Phase 3 Waves 4–6)
+## Dual-Backend Seam & Hardware-Ready Contracts (Implemented in P3-W3.5; NativeRing3X64 Planned for Waves 4–6)
 
-To adopt hardware Ring-3 isolation and native `x86-64` execution without breaking the 5-layer DAG or host-side `dotnet test` coverage, `ProcessManager` will sit above a narrow `IExecutionBackend` contract (Layer 0) backed by Layer-1 hardware primitives (`IAddressSpace`, `ISyscallDispatcher`):
+`ProcessManager` now executes `x86-64` guest images through `IX64ExecutionBackend` (`src/OS/Execution/X64/X64ExecutionBackend.cs`), backed by Layer-0 contracts in `src/Contracts/OS/ExecutionBackendContracts.cs` (`ExecutionBackendKind`, `MemoryProtection`, `HandleKind`, `HandleRights`, `ProcessHandleEntry`, `ExecutionBackendInfo`, `IAddressSpace`, `IHandleTable`, `ISyscallGate`):
 
-- **`SoftwareX64`** (`src/OS/Execution/X64/`): Pure-managed fuel-limited interpreter retained permanently for host tests, deterministic debugging, and cross-architecture execution.
-- **`NativeRing3X64`**: Hardware MMU + `SYSCALL`/`SYSRET` backend executing unmodified `x86-64` ELF64 (Wave 5) and PE32+ (Wave 6) images directly in Ring 3 while reusing existing loaders, `Compat\` overlays, and syscall/API dispatchers.
+- **`SoftwareX64ExecutionBackend`** (`src/OS/Execution/X64/`): Implemented default pure-managed fuel-limited interpreter retained permanently for host tests, deterministic debugging, and cross-architecture execution.
+- **`X64SoftwareAddressSpace`** (`src/OS/Execution/X64SoftwareAddressSpace.cs`): Adapts `X64VirtualMemory` to `IAddressSpace` with canonical lower-half user-pointer validation (`0x0000_7FFF_FFFF_F000UL` limit, rejecting null, higher-half kernel addresses, unmapped ranges, and wrap-around).
+- **`ProcessHandleTable`** (`src/OS/Execution/ProcessHandleTable.cs`): Bounded (`256` slots) rights-enforced `IHandleTable` with non-widening duplication.
+- **`NativeRing3X64`** *(planned)*: Hardware MMU + `SYSCALL`/`SYSRET` backend executing unmodified `x86-64` ELF64 (Wave 5) and PE32+ (Wave 6) images directly in Ring 3 while reusing existing loaders, `Compat\` overlays, and syscall/API dispatchers.
 
-See [Privilege Isolation and Syscall Boundaries](../concepts/privilege-isolation-and-syscalls.md) and [Phase 3 Milestone Tracker](../active/phase-3-tracker.md).
+See [Reusable Modules and Portability Tiers](./reusable-modules.md), [Privilege Isolation and Syscall Boundaries](../concepts/privilege-isolation-and-syscalls.md), and [Phase 3 Milestone Tracker](../active/phase-3-tracker.md).

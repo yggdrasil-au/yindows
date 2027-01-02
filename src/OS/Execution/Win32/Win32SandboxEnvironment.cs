@@ -359,7 +359,7 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
         if (dll.StartsWith("kernel32", StringComparison.Ordinal)
             || dll.StartsWith("kernelbase", StringComparison.Ordinal)
             || dll.StartsWith("api-ms-win-core-", StringComparison.Ordinal)) {
-            return Win32Kernel32Api.Invoke(this, funcName, call.A1, call.A2, call.A3, call.A4, call.A5, call.A6, call.A7);
+            return Win32Kernel32Api.Invoke(this, funcName, in call);
         }
         if (dll.StartsWith("shlwapi", StringComparison.Ordinal)) {
             return Win32ExtraApi.InvokeShlwapi(this, funcName, call.A1, call.A2, call.A3, call.A4);
