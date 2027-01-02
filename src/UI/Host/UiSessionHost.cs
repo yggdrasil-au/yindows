@@ -6,6 +6,7 @@ using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
 using yggdrasilKernel.UI.BootMenu;
+using yggdrasilKernel.UI.BootSplash;
 using yggdrasilKernel.UI.Core;
 using yggdrasilKernel.UI.Desktop;
 using yggdrasilKernel.UI.LockScreen;
@@ -19,6 +20,7 @@ public sealed class UiSessionHost : IUiSessionHost {
     private enum ScreenKind {
         None,
         BootMenu,
+        BootSplash,
         LockScreen,
         LoginScreen,
         Desktop,
@@ -45,11 +47,13 @@ public sealed class UiSessionHost : IUiSessionHost {
     private readonly IClipboardService? _clipboardService;
     private readonly IContextMenuService _contextMenu;
     private readonly IKeyDebugLogService? _keyDebugLog;
+    private readonly ISystemVolumeService? _volumes;
     private readonly LiveBackgroundController _liveBackground;
     private Action<BootEntry>? _onApplyBootTarget;
 
     private IUiScreen? _activeScreen;
     private DesktopView? _desktopView;
+    private BootSplashView? _bootSplashView;
     private ScreenKind _currentKind;
     private bool _assetsLoadedForSession;
     private int _lastMouseX = -1;
@@ -77,7 +81,8 @@ public sealed class UiSessionHost : IUiSessionHost {
         IUserVaultService? vaultService = null,
         IClipboardService? clipboardService = null,
         IContextMenuService? contextMenu = null,
-        IKeyDebugLogService? keyDebugLog = null
+        IKeyDebugLogService? keyDebugLog = null,
+        ISystemVolumeService? systemVolume = null
     ) {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _inputService = inputService ?? throw new ArgumentNullException(nameof(inputService));
@@ -97,6 +102,7 @@ public sealed class UiSessionHost : IUiSessionHost {
         _clipboardService = clipboardService;
         _contextMenu = contextMenu ?? new ContextMenuOverlay();
         _keyDebugLog = keyDebugLog;
+        _volumes = systemVolume;
         _liveBackground = new LiveBackgroundController(log);
     }
 
@@ -126,7 +132,7 @@ public sealed class UiSessionHost : IUiSessionHost {
 
         _lastMouseX = -1;
         _lastMouseY = -1;
-        SwitchToScreen(ScreenKind.LockScreen);
+        SwitchToScreen(ScreenKind.BootSplash);
     }
 
     public void StartBootMenu() {
@@ -152,6 +158,7 @@ public sealed class UiSessionHost : IUiSessionHost {
             _activeScreen = null;
         }
         _desktopView = null;
+        _bootSplashView = null;
         _currentKind = ScreenKind.None;
         _inputService.DrainQueues();
         _compositor.UnbindDisplay();
@@ -194,6 +201,10 @@ public sealed class UiSessionHost : IUiSessionHost {
             screenInput = filteredInput;
         }
 
+        if (_currentKind != ScreenKind.BootSplash && _volumes is not null && _volumes.HasPendingDriveSpaceScans) {
+            _volumes.PumpDriveSpaceScanStep(maxChunks: 2);
+        }
+
         UiTransitionRequest request = _activeScreen.Update(screenInput, localNow);
         UiHostAction? exitAction = ApplyScreenTransition(request);
         if (exitAction.HasValue) {
@@ -204,6 +215,10 @@ public sealed class UiSessionHost : IUiSessionHost {
             return UiHostAction.ReturnToPreOs;
         }
 
+        if (_currentKind == ScreenKind.BootSplash && _bootSplashView is not null && _bootSplashView.HasPendingRedraw) {
+            _compositor.InvalidateAll();
+        }
+
         if (_currentKind == ScreenKind.Desktop && _desktopView is not null && _windowManager is not null && !menuConsumedInput) {
             UpdateDesktopWindowLayer(screenInput, localNow);
             if (_contextMenu.IsOpen && _contextMenu.Bounds.Width > 0 && _contextMenu.Bounds.Height > 0) {
@@ -211,7 +226,8 @@ public sealed class UiSessionHost : IUiSessionHost {
             }
         }
 
-        bool cursorMoved = input.MouseX != _lastMouseX || input.MouseY != _lastMouseY;
+        bool isSplash = _currentKind == ScreenKind.BootSplash;
+        bool cursorMoved = !isSplash && (input.MouseX != _lastMouseX || input.MouseY != _lastMouseY);
         if (_compositor.IsDirty) {
             if (_currentKind == ScreenKind.Desktop && _desktopView is not null && _windowManager is not null) {
                 _desktopView.RenderBackgroundOnly(_compositor);
@@ -227,9 +243,13 @@ public sealed class UiSessionHost : IUiSessionHost {
         }
 
         if (_compositor.IsDirty || cursorMoved) {
-            _compositor.Present(input.MouseX, input.MouseY);
-            _lastMouseX = input.MouseX;
-            _lastMouseY = input.MouseY;
+            if (isSplash) {
+                _compositor.Present(-100, -100);
+            } else {
+                _compositor.Present(input.MouseX, input.MouseY);
+                _lastMouseX = input.MouseX;
+                _lastMouseY = input.MouseY;
+            }
         }
 
         _compositor.PaceIdleFrame();
@@ -486,6 +506,14 @@ public sealed class UiSessionHost : IUiSessionHost {
             _log?.Info("UiSessionHost", $"Using compiled font fallback: {fontAsset.DiagnosticMessage}");
         }
 
+        AssetLoadResult spinnerFontAsset = _assetService.LoadBootSpinnerFontBytes();
+        if (spinnerFontAsset.LoadedFromDisk && spinnerFontAsset.RawBytes is { Length: > 0 }) {
+            _compositor.SetBootSpinnerFontBytes(spinnerFontAsset.RawBytes);
+        } else {
+            _compositor.SetBootSpinnerFontBytes(null);
+            _log?.Info("UiSessionHost", $"Using vector boot spinner fallback: {spinnerFontAsset.DiagnosticMessage}");
+        }
+
         AssetLoadResult cursorAsset = _assetService.LoadCursorImage();
         if (SharedCompositor.TryDecodeAssetImage(
                 cursorAsset,
@@ -528,10 +556,17 @@ public sealed class UiSessionHost : IUiSessionHost {
                 _clipboardService
             );
             _desktopView = desktop;
+            _bootSplashView = null;
             nextScreen = desktop;
             UpdateWindowWorkArea();
+        } else if (targetKind == ScreenKind.BootSplash) {
+            _desktopView = null;
+            BootSplashView splash = new(_assetService, _volumes, _log);
+            _bootSplashView = splash;
+            nextScreen = splash;
         } else {
             _desktopView = null;
+            _bootSplashView = null;
             nextScreen = targetKind switch {
                 ScreenKind.BootMenu when _bootEnvironment is not null => new BootMenuView(_bootEnvironment, HandleBootTargetApplied, _log),
                 ScreenKind.LockScreen => new LockScreenView(_assetService, _log, _timeService, _liveBackground),

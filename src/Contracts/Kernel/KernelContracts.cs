@@ -54,6 +54,9 @@ public interface ISystemVolumeService {
     bool TryGetDriveSpace(string driveRoot, out ulong totalBytes, out ulong freeBytes);
     bool TryGetCachedDriveSpace(string driveRoot, out ulong totalBytes, out ulong freeBytes, out bool isScanning);
     void RequestDriveSpaceScan(string? driveRoot = null, bool forceRefresh = false);
+    bool HasPendingDriveSpaceScans => false;
+    bool PumpDriveSpaceScanStep(int maxChunks = 2) => false;
+    string? GetActiveDriveSpaceScanStatus() => null;
     string ResolveToVfsPath(string path);
     string ToDisplayPath(string path);
     void SetPreferredSystemDrive(string? driveRoot) { }

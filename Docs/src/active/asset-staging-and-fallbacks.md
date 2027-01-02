@@ -18,6 +18,7 @@ Run the staging script from the repository root on Windows:
 | Host Source (`%WINDIR%`) | Conversion | Seed Image Path |
 | --- | --- | --- |
 | `Fonts\segoeui.ttf` | Copied directly | `Windows\Fonts\segoeui.ttf` |
+| `Boot\Fonts\segoe_slboot.ttf` | Copied directly (Windows boot spinner glyphs `U+E052..U+E0CB`) | `Windows\Boot\Fonts\segoe_slboot.ttf` |
 | `Web\Wallpaper\Windows\img0.jpg` | Center-cropped/scaled `1920x1080` 32-bit PNG | `Windows\Web\Wallpaper\Windows\img0.png` |
 | `Web\Screen\img100.jpg` | Center-cropped/scaled `1920x1080` 32-bit PNG | `Windows\Web\Screen\img100.png` |
 | `Cursors\aero_arrow.cur` | Rendered `32x32` RGBA PNG | `Windows\Cursors\aero_arrow.png` |

@@ -23,6 +23,8 @@ public sealed class SharedCompositor : ICompositor {
     private const int MaxCursorSize = 64;
     private const int DirtyScratchMaxPixels = 512 * 512;
     private const uint IdleWaitMs = 16;
+    private const int FirstSpinnerGlyph = 0xE052;
+    private const int SpinnerFrameCount = 122;
 
     /* :: :: Constants :: END :: */
     // //
@@ -41,6 +43,8 @@ public sealed class SharedCompositor : ICompositor {
     private uint _lastWallpaperTintArgb;
     private TrueTypeFont? _ttfFont;
     private byte[]? _loadedFontBytes;
+    private TrueTypeFont? _bootSpinnerFont;
+    private byte[]? _loadedBootSpinnerFontBytes;
 
     private int[] _rawCursorPixels = FallbackAssets.CursorPixels;
     private int _rawCursorWidth = FallbackAssets.CursorWidth;
@@ -213,6 +217,51 @@ public sealed class SharedCompositor : ICompositor {
             _ttfSizeMultiplier = 1.0f;
             _log?.Warning("Compositor", $"I/O error loading TrueTypeFont, using PCScreenFont fallback: {ex.Message}");
         }
+    }
+
+    public bool HasBootSpinnerFont => _bootSpinnerFont is not null;
+
+    public void SetBootSpinnerFontBytes(byte[]? ttfBytes) {
+        if (ReferenceEquals(ttfBytes, _loadedBootSpinnerFontBytes)) {
+            return;
+        }
+
+        _loadedBootSpinnerFontBytes = ttfBytes;
+        if (ttfBytes is null || ttfBytes.Length == 0) {
+            _bootSpinnerFont = null;
+            return;
+        }
+
+        try {
+            _bootSpinnerFont = new TrueTypeFont(ttfBytes, 32);
+            _log?.Info("Compositor", $"Loaded boot spinner TrueTypeFont ({ttfBytes.Length} bytes, {SpinnerFrameCount} frames).");
+        } catch (ArgumentException ex) {
+            _bootSpinnerFont = null;
+            _log?.Warning("Compositor", $"Failed to load boot spinner font, using vector fallback: {ex.Message}");
+        } catch (InvalidOperationException ex) {
+            _bootSpinnerFont = null;
+            _log?.Warning("Compositor", $"Failed to load boot spinner font, using vector fallback: {ex.Message}");
+        } catch (FormatException ex) {
+            _bootSpinnerFont = null;
+            _log?.Warning("Compositor", $"Invalid boot spinner font data, using vector fallback: {ex.Message}");
+        } catch (IOException ex) {
+            _bootSpinnerFont = null;
+            _log?.Warning("Compositor", $"I/O error loading boot spinner font, using vector fallback: {ex.Message}");
+        }
+    }
+
+    public void DrawBootSpinnerGlyph(int frameIndex, int centerX, int centerY, int fontSize, uint argb) {
+        if (_offscreenCanvas is null || _bootSpinnerFont is null || (argb >> 24) == 0) {
+            return;
+        }
+
+        int idx = ((frameIndex % SpinnerFrameCount) + SpinnerFrameCount) % SpinnerFrameCount;
+        string glyph = ((char)(FirstSpinnerGlyph + idx)).ToString();
+        int resolvedSize = Math.Max(16, fontSize);
+        int glyphWidth = _bootSpinnerFont.MeasureString(glyph, resolvedSize);
+        int glyphHeight = _bootSpinnerFont.GetLineHeight(resolvedSize);
+        Color color = Color.FromArgb(unchecked((int)argb));
+        _offscreenCanvas.DrawString(glyph, _bootSpinnerFont, resolvedSize, color, centerX - glyphWidth / 2, centerY - glyphHeight / 2);
     }
 
     public void SetCursorImage(int[] argbPixels, int width, int height) {
@@ -779,6 +828,23 @@ public sealed class SharedCompositor : ICompositor {
 
     public void Present(int cursorX, int cursorY) {
         if (!_isBound || _hardwareCanvas is null || _backBuffer is null) {
+            return;
+        }
+
+        bool hideCursor = cursorX < 0 || cursorY < 0;
+        if (hideCursor) {
+            if (!_dirty.HasDirty && !_hasDrawnCursor) {
+                return;
+            }
+            if (_dirty.HasDirty) {
+                BlitDirtyRegionToHardware();
+            }
+            if (_hasDrawnCursor) {
+                RestoreBackgroundPatchIfOutsideDirtyRect(_lastCursorX, _lastCursorY, _cursorWidth, _cursorHeight);
+                _hasDrawnCursor = false;
+            }
+            ClearDirty();
+            _hardwareCanvas.Display();
             return;
         }
 

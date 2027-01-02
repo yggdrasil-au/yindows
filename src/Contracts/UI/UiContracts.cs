@@ -83,6 +83,7 @@ public interface ICompositor {
     bool IsDirty { get; }
     UiRect DirtyBounds { get; }
     bool HasTrueTypeFont { get; }
+    bool HasBootSpinnerFont => false;
     int ScalePercent { get; }
     int? CustomScalePercent { get; }
     void SetScaleOverride(int? scalePercent);
@@ -93,6 +94,8 @@ public interface ICompositor {
     void BindDisplay();
     void UnbindDisplay();
     void SetFontBytes(byte[]? ttfBytes);
+    void SetBootSpinnerFontBytes(byte[]? ttfBytes) { }
+    void DrawBootSpinnerGlyph(int frameIndex, int centerX, int centerY, int fontSize, uint argb) { }
     void SetCursorImage(int[] argbPixels, int width, int height);
     void SetSolidBackground(uint argb);
     void SetWallpaper(int[] argbPixels, int width, int height, uint tintOverlayArgb = 0);

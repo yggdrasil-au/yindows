@@ -16,6 +16,7 @@ public static class OsPaths {
     public const string CompatDirectory = @"C:\Yindows\Compat";
 
     public const string FontPath = @"C:\Windows\Fonts\segoeui.ttf";
+    public const string BootSpinnerFontPath = @"C:\Windows\Boot\Fonts\segoe_slboot.ttf";
     public const string DesktopWallpaperPath = @"C:\Windows\Web\Wallpaper\Windows\img0.png";
     public const string LockWallpaperPath = @"C:\Windows\Web\Screen\img100.png";
     public const string CursorPath = @"C:\Windows\Cursors\aero_arrow.png";

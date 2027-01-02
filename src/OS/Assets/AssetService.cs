@@ -29,6 +29,7 @@ public sealed class AssetService : IAssetService {
     private readonly ISessionManager? _sessionManager;
 
     private AssetLoadResult? _cachedFont;
+    private AssetLoadResult? _cachedBootSpinnerFont;
     private AssetLoadResult? _cachedCursor;
     private AssetLoadResult? _cachedStartLogo;
     private string? _cachedLockWallpaperPath;
@@ -328,76 +329,80 @@ public sealed class AssetService : IAssetService {
     /* :: :: Asset Loading :: START :: */
 
     public AssetLoadResult LoadFontBytes() {
-        if (_cachedFont is not null) {
-            return _cachedFont;
+        return LoadFontAssetInternal(UiAssetKind.Font, OsPaths.FontPath, "UI", ref _cachedFont);
+    }
+
+    public AssetLoadResult LoadBootSpinnerFontBytes() {
+        return LoadFontAssetInternal(UiAssetKind.BootSpinnerFont, OsPaths.BootSpinnerFontPath, "boot spinner", ref _cachedBootSpinnerFont);
+    }
+
+    private AssetLoadResult LoadFontAssetInternal(
+        UiAssetKind kind,
+        string canonicalPath,
+        string label,
+        ref AssetLoadResult? cacheSlot
+    ) {
+        if (cacheSlot is not null) {
+            return cacheSlot;
         }
 
-        string fontPath = ResolveSystemAssetPath(OsPaths.FontPath);
+        string fontPath = ResolveSystemAssetPath(canonicalPath);
         if (!_volumeService.HasSystemVolume) {
-            if (TryLoadLiveFont(out AssetLoadResult liveNoVol)) {
-                _cachedFont = liveNoVol;
+            if (TryLoadLiveFontAsset(kind, canonicalPath, label, out AssetLoadResult liveNoVol)) {
+                cacheSlot = liveNoVol;
                 return liveNoVol;
             }
-            return Fallback(UiAssetKind.Font, fontPath, "No system volume mounted; using built-in fallback font.");
+            return Fallback(kind, fontPath, $"No system volume mounted; using built-in {label} fallback.");
         }
 
         try {
             if (!_fileSystem.FileExists(fontPath)) {
-                if (TryLoadLiveFont(out AssetLoadResult liveMissing)) {
-                    _cachedFont = liveMissing;
+                if (TryLoadLiveFontAsset(kind, canonicalPath, label, out AssetLoadResult liveMissing)) {
+                    cacheSlot = liveMissing;
                     return liveMissing;
                 }
-                _log?.Info(LogSource, $"Font '{fontPath}' not found; using fallback font.");
-                _cachedFont = Fallback(UiAssetKind.Font, fontPath, "Font file not found on disk.");
-                return _cachedFont;
+                _log?.Info(LogSource, $"Font '{fontPath}' not found; using {label} fallback.");
+                cacheSlot = Fallback(kind, fontPath, "Font file not found on disk.");
+                return cacheSlot;
             }
 
             long length = _fileSystem.GetFileLength(fontPath);
             if (length <= 0 || length > MaxAssetFileBytes) {
                 string msg = $"Font '{fontPath}' size ({length} bytes) exceeds limits (1..{MaxAssetFileBytes}).";
                 _log?.Warning(LogSource, msg);
-                if (TryLoadLiveFont(out AssetLoadResult liveSize)) {
-                    _cachedFont = liveSize;
+                if (TryLoadLiveFontAsset(kind, canonicalPath, label, out AssetLoadResult liveSize)) {
+                    cacheSlot = liveSize;
                     return liveSize;
                 }
-                return Fallback(UiAssetKind.Font, fontPath, msg);
+                return Fallback(kind, fontPath, msg);
             }
 
             byte[] bytes = _fileSystem.ReadAllBytes(fontPath);
             if (bytes.Length < 12 || bytes.Length > MaxAssetFileBytes) {
                 string msg = $"Font '{fontPath}' payload length ({bytes.Length} bytes) is invalid.";
                 _log?.Warning(LogSource, msg);
-                if (TryLoadLiveFont(out AssetLoadResult liveLen)) {
-                    _cachedFont = liveLen;
+                if (TryLoadLiveFontAsset(kind, canonicalPath, label, out AssetLoadResult liveLen)) {
+                    cacheSlot = liveLen;
                     return liveLen;
                 }
-                return Fallback(UiAssetKind.Font, fontPath, msg);
+                return Fallback(kind, fontPath, msg);
             }
 
-            _log?.Info(LogSource, $"Loaded font '{fontPath}' ({bytes.Length} bytes).");
-            _cachedFont = new AssetLoadResult(
-                UiAssetKind.Font,
-                true,
-                fontPath,
-                bytes,
-                0,
-                0,
-                null,
-                "Loaded TrueType font from disk."
-            );
-            return _cachedFont;
+            _log?.Info(LogSource, $"Loaded {label} font '{fontPath}' ({bytes.Length} bytes).");
+            cacheSlot = new AssetLoadResult(kind, true, fontPath, bytes, 0, 0, null, $"Loaded {label} TrueType font from disk.");
+            return cacheSlot;
         } catch (IOException exception) {
-            _log?.Warning(LogSource, $"I/O error loading font '{fontPath}': {exception.Message}");
-            if (TryLoadLiveFont(out AssetLoadResult liveIo)) {
+            _log?.Warning(LogSource, $"I/O error loading {label} font '{fontPath}': {exception.Message}");
+            if (TryLoadLiveFontAsset(kind, canonicalPath, label, out AssetLoadResult liveIo)) {
                 return liveIo;
             }
-            return Fallback(UiAssetKind.Font, fontPath, exception.Message);
+            return Fallback(kind, fontPath, exception.Message);
         } catch (UnauthorizedAccessException exception) {
-            _log?.Warning(LogSource, $"Access denied loading font '{fontPath}': {exception.Message}");
-            if (TryLoadLiveFont(out AssetLoadResult liveAccess)) {
+            _log?.Warning(LogSource, $"Access denied loading {label} font '{fontPath}': {exception.Message}");
+            if (TryLoadLiveFontAsset(kind, canonicalPath, label, out AssetLoadResult liveAccess)) {
                 return liveAccess;
             }
-            return Fallback(UiAssetKind.Font, fontPath, exception.Message);
+            return Fallback(kind, fontPath, exception.Message);
         }
     }
 
@@ -459,25 +464,16 @@ public sealed class AssetService : IAssetService {
     // //
     /* :: :: Helpers :: START :: */
 
-    private bool TryLoadLiveFont(out AssetLoadResult result) {
-        string relPath = ExtractRelativeAssetPath(OsPaths.FontPath);
+    private bool TryLoadLiveFontAsset(UiAssetKind kind, string canonicalPath, string label, out AssetLoadResult result) {
+        string relPath = ExtractRelativeAssetPath(canonicalPath);
         if (_liveAssets is not null && _liveAssets.TryReadAsset(relPath, out byte[] bytes) && bytes.Length >= 12) {
             string liveUri = $"live://{relPath.Replace('\\', '/')}";
-            _log?.Info(LogSource, $"Loaded font '{liveUri}' from Live ISO backup ({bytes.Length} bytes).");
-            result = new AssetLoadResult(
-                UiAssetKind.Font,
-                true,
-                liveUri,
-                bytes,
-                0,
-                0,
-                null,
-                "Loaded TrueType font from Live ISO backup."
-            );
+            _log?.Info(LogSource, $"Loaded {label} font '{liveUri}' from Live ISO backup ({bytes.Length} bytes).");
+            result = new AssetLoadResult(kind, true, liveUri, bytes, 0, 0, null, $"Loaded {label} TrueType font from Live ISO backup.");
             return true;
         }
 
-        result = Fallback(UiAssetKind.Font, OsPaths.FontPath, "Live backup font unavailable.");
+        result = Fallback(kind, canonicalPath, $"Live backup {label} font unavailable.");
         return false;
     }
 

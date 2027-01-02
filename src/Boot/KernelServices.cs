@@ -363,7 +363,8 @@ public sealed class KernelServices {
             vaultService: userVaultService,
             clipboardService: clipboardService,
             contextMenu: contextMenuService,
-            keyDebugLog: keyDebugLogService
+            keyDebugLog: keyDebugLogService,
+            systemVolume: systemVolumeService
         );
 
         return new KernelServices(

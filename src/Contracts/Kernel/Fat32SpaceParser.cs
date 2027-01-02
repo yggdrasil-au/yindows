@@ -116,6 +116,68 @@ public static class Fat32SpaceParser {
         return true;
     }
 
+    public static ulong CountFreeClustersInFatChunk(
+        ReadOnlySpan<byte> fatChunkBytes,
+        ulong firstClusterInChunk,
+        ulong totalDataClusters,
+        ref uint firstFreeClusterHint
+    ) {
+        if (totalDataClusters == 0 || fatChunkBytes.Length < 4) {
+            return 0;
+        }
+
+        ulong maxClusterExclusive = totalDataClusters + 2UL;
+        int entryCount = fatChunkBytes.Length / 4;
+        ulong freeCount = 0;
+
+        for (int index = 0; index < entryCount; index++) {
+            ulong cluster = firstClusterInChunk + (ulong)index;
+            if (cluster < 2UL) {
+                continue;
+            }
+            if (cluster >= maxClusterExclusive) {
+                break;
+            }
+
+            uint entry = ReadUInt32LE(fatChunkBytes, index * 4) & 0x0FFFFFFFu;
+            if (entry == 0u) {
+                freeCount++;
+                if (firstFreeClusterHint < 2u || firstFreeClusterHint == UnknownFreeClusters) {
+                    firstFreeClusterHint = (uint)cluster;
+                }
+            }
+        }
+
+        return freeCount;
+    }
+
+    public static bool TryUpdateFsInfoSector(
+        Span<byte> fsInfoSector,
+        Fat32BpbInfo bpb,
+        ulong freeClusters,
+        uint nextFreeHint
+    ) {
+        if (fsInfoSector.Length < 512 || bpb.TotalClusters == 0 || freeClusters > bpb.TotalClusters) {
+            return false;
+        }
+
+        uint leadSig = ReadUInt32LE(fsInfoSector, 0);
+        uint structSig = ReadUInt32LE(fsInfoSector, 484);
+        uint trailSig = ReadUInt32LE(fsInfoSector, 508);
+        if (leadSig != FsInfoLeadSignature
+            || structSig != FsInfoStructSignature
+            || trailSig != FsInfoTrailSignature) {
+            return false;
+        }
+
+        WriteUInt32LE(fsInfoSector, 488, (uint)freeClusters);
+        uint sanitizedHint = (nextFreeHint >= 2u && nextFreeHint < bpb.TotalClusters + 2UL)
+            ? nextFreeHint
+            : UnknownFreeClusters;
+        WriteUInt32LE(fsInfoSector, 492, sanitizedHint);
+        return true;
+    }
+
     private static ushort ReadUInt16LE(ReadOnlySpan<byte> data, int offset) {
         return (ushort)(data[offset] | (data[offset + 1] << 8));
     }
@@ -125,5 +187,12 @@ public static class Fat32SpaceParser {
             | (data[offset + 1] << 8)
             | (data[offset + 2] << 16)
             | (data[offset + 3] << 24));
+    }
+
+    private static void WriteUInt32LE(Span<byte> data, int offset, uint value) {
+        data[offset] = (byte)(value & 0xFFu);
+        data[offset + 1] = (byte)((value >> 8) & 0xFFu);
+        data[offset + 2] = (byte)((value >> 16) & 0xFFu);
+        data[offset + 3] = (byte)((value >> 24) & 0xFFu);
     }
 }

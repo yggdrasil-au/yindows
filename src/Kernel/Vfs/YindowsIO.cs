@@ -2015,9 +2015,7 @@ public sealed class SystemVolumeService : ISystemVolumeService {
 
     private static readonly object _spaceSync = new();
     private static readonly Dictionary<string, DriveSpaceCacheEntry> _spaceCache = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Queue<string> _pendingFallbackScans = new();
-    private static readonly HashSet<string> _queuedFallbackDrives = new(StringComparer.OrdinalIgnoreCase);
-    private static bool _fallbackScanScheduled;
+    private static readonly Fat32SpaceScanner _fatScanner = new();
     private string? _preferredSystemDriveRoot;
 
     public bool HasSystemVolume => SystemDriveRoot is not null;
@@ -2165,6 +2163,16 @@ public sealed class SystemVolumeService : ISystemVolumeService {
         }
     }
 
+    public bool HasPendingDriveSpaceScans => _fatScanner.HasPending;
+
+    public bool PumpDriveSpaceScanStep(int maxChunks = 2) {
+        return _fatScanner.PumpStep(maxChunks);
+    }
+
+    public string? GetActiveDriveSpaceScanStatus() {
+        return _fatScanner.ActiveStatus;
+    }
+
     public void RequestDriveSpaceScan(string? driveRoot = null, bool forceRefresh = false) {
         List<(string DriveName, string MountPoint)> targets = new();
         if (!string.IsNullOrWhiteSpace(driveRoot)) {
@@ -2178,66 +2186,86 @@ public sealed class SystemVolumeService : ISystemVolumeService {
             }
         }
 
-        bool needsAlarm = false;
         for (int index = 0; index < targets.Count; index++) {
             (string driveName, string mountPoint) = targets[index];
-            lock (_spaceSync) {
-                if (!forceRefresh
-                    && _spaceCache.TryGetValue(driveName, out DriveSpaceCacheEntry existing)
-                    && (existing.HasExactFreeSpace || existing.IsScanning)) {
-                    continue;
-                }
-            }
+            RequestSingleDriveSpaceScan(driveName, mountPoint, forceRefresh);
+        }
+    }
 
-            if (TryReadFastFat32Space(mountPoint, out ulong totalBytes, out ulong freeBytes, out ulong partitionTotalBytes)) {
-                lock (_spaceSync) {
-                    _spaceCache[driveName] = new DriveSpaceCacheEntry(
-                        TotalBytes: totalBytes,
-                        FreeBytes: freeBytes,
-                        HasExactFreeSpace: true,
-                        IsScanning: false
-                    );
-                }
-                continue;
-            }
-
-            lock (_spaceSync) {
-                _spaceCache[driveName] = new DriveSpaceCacheEntry(
-                    TotalBytes: partitionTotalBytes,
-                    FreeBytes: 0,
-                    HasExactFreeSpace: false,
-                    IsScanning: true
-                );
-                if (_queuedFallbackDrives.Add(driveName)) {
-                    _pendingFallbackScans.Enqueue(driveName);
-                }
-                if (!_fallbackScanScheduled) {
-                    _fallbackScanScheduled = true;
-                    needsAlarm = true;
-                }
+    private static void RequestSingleDriveSpaceScan(string driveName, string mountPoint, bool forceRefresh) {
+        lock (_spaceSync) {
+            if (!forceRefresh
+                && _spaceCache.TryGetValue(driveName, out DriveSpaceCacheEntry existing)
+                && (existing.HasExactFreeSpace || existing.IsScanning)) {
+                return;
             }
         }
 
-        if (needsAlarm) {
-            ulong alarmId = 0;
-            try {
-                alarmId = AlarmManager.Schedule(ProcessFallbackScanQueue, TimeSpan.FromMilliseconds(1));
-            } catch (InvalidOperationException ex) {
-                Log.WriteString($"[SystemVolumeService] AlarmManager.Schedule failed: {ex.Message}\n");
-            }
+        if (TryReadFastFat32Space(mountPoint, out ulong totalBytes, out ulong freeBytes, out ulong partitionTotalBytes)) {
+            SetCachedDriveSpace(driveName, totalBytes, freeBytes, hasExactFreeSpace: true, isScanning: false);
+            return;
+        }
 
-            if (alarmId == 0) {
-                lock (_spaceSync) {
-                    _fallbackScanScheduled = false;
-                    while (_pendingFallbackScans.Count > 0) {
-                        string pendingDrive = _pendingFallbackScans.Dequeue();
-                        _queuedFallbackDrives.Remove(pendingDrive);
-                        if (_spaceCache.TryGetValue(pendingDrive, out DriveSpaceCacheEntry cur)) {
-                            _spaceCache[pendingDrive] = cur with { IsScanning = false };
-                        }
-                    }
-                }
+        string normalizedMount = mountPoint.TrimEnd('/');
+        if (!VfsManager.TryGetMount(normalizedMount, out VfsMount mount) || mount.Partition is null) {
+            SetCachedDriveSpace(driveName, partitionTotalBytes, 0, hasExactFreeSpace: false, isScanning: false);
+            return;
+        }
+
+        Partition partition = mount.Partition;
+        bool isReadOnly = YVolumeManager.IsMountReadOnly(normalizedMount);
+        if (partition.BlockSize != 512) {
+            // O(1) capacity for ISO9660 CD-ROMs and non-512-byte read-only media.
+            SetCachedDriveSpace(driveName, partitionTotalBytes, 0, hasExactFreeSpace: true, isScanning: false);
+            return;
+        }
+
+        if (TryReadFat32Bpb(partition, out Fat32BpbInfo bpb)) {
+            SetCachedDriveSpace(driveName, bpb.TotalDataBytes, 0, hasExactFreeSpace: false, isScanning: true);
+            bool queued = _fatScanner.Enqueue(driveName, mountPoint, partition, bpb, canWriteFsInfo: !isReadOnly, OnFatScanCompleted);
+            if (!queued && !_fatScanner.HasPending) {
+                SetCachedDriveSpace(driveName, bpb.TotalDataBytes, 0, hasExactFreeSpace: false, isScanning: false);
             }
+            return;
+        }
+
+        SetCachedDriveSpace(driveName, partitionTotalBytes, 0, hasExactFreeSpace: isReadOnly, isScanning: false);
+    }
+
+    private static void SetCachedDriveSpace(string driveName, ulong totalBytes, ulong freeBytes, bool hasExactFreeSpace, bool isScanning) {
+        lock (_spaceSync) {
+            _spaceCache[driveName] = new DriveSpaceCacheEntry(
+                TotalBytes: totalBytes,
+                FreeBytes: freeBytes,
+                HasExactFreeSpace: hasExactFreeSpace,
+                IsScanning: isScanning
+            );
+        }
+    }
+
+    private static void OnFatScanCompleted(string driveName, ulong totalBytes, ulong freeBytes, bool succeeded) {
+        SetCachedDriveSpace(driveName, totalBytes, freeBytes, hasExactFreeSpace: succeeded, isScanning: false);
+    }
+
+    private static bool TryReadFat32Bpb(Partition partition, out Fat32BpbInfo bpb) {
+        bpb = default;
+        if (partition.BlockSize != 512 || partition.BlockCount < 2) {
+            return false;
+        }
+
+        try {
+            byte[] sector = new byte[512];
+            partition.ReadBlock(0, 1, sector);
+            return Fat32SpaceParser.TryParseBootSector(sector, out bpb) && bpb.FsInfoSector < partition.BlockCount;
+        } catch (IOException ex) {
+            Log.WriteString($"[SystemVolumeService] FAT32 BPB read I/O error: {ex.Message}\n");
+            return false;
+        } catch (InvalidOperationException ex) {
+            Log.WriteString($"[SystemVolumeService] FAT32 BPB read error: {ex.Message}\n");
+            return false;
+        } catch (NotSupportedException ex) {
+            Log.WriteString($"[SystemVolumeService] FAT32 BPB read unsupported: {ex.Message}\n");
+            return false;
         }
     }
 
@@ -2298,61 +2326,6 @@ public sealed class SystemVolumeService : ISystemVolumeService {
         } catch (ArgumentException ex) {
             Log.WriteString($"[SystemVolumeService] Fast FAT32 invalid arg on {normalizedMount}: {ex.Message}\n");
             return false;
-        }
-    }
-
-    private static void ProcessFallbackScanQueue() {
-        while (true) {
-            string? driveName;
-            lock (_spaceSync) {
-                if (_pendingFallbackScans.Count == 0) {
-                    _fallbackScanScheduled = false;
-                    return;
-                }
-                driveName = _pendingFallbackScans.Dequeue();
-                _queuedFallbackDrives.Remove(driveName);
-            }
-
-            if (!YVolumeManager.TryGetVolumePath(driveName, out string mountPoint)) {
-                lock (_spaceSync) {
-                    _spaceCache.Remove(driveName);
-                }
-                continue;
-            }
-
-            ulong totalBytes = 0;
-            ulong freeBytes = 0;
-            bool ok = false;
-            try {
-                if (VfsManager.TryStatFs(mountPoint, out VfsStatFs stats)) {
-                    totalBytes = stats.Blocks * stats.BlockSize;
-                    freeBytes = stats.AvailableBlocks * stats.BlockSize;
-                    ok = totalBytes > 0;
-                }
-            } catch (IOException ex) {
-                Log.WriteString($"[SystemVolumeService] Fallback TryStatFs failed on {driveName}: {ex.Message}\n");
-            } catch (UnauthorizedAccessException ex) {
-                Log.WriteString($"[SystemVolumeService] Fallback TryStatFs denied on {driveName}: {ex.Message}\n");
-            } catch (InvalidOperationException ex) {
-                Log.WriteString($"[SystemVolumeService] Fallback TryStatFs error on {driveName}: {ex.Message}\n");
-            } catch (NotSupportedException ex) {
-                Log.WriteString($"[SystemVolumeService] Fallback TryStatFs unsupported on {driveName}: {ex.Message}\n");
-            }
-
-            lock (_spaceSync) {
-                if (ok) {
-                    _spaceCache[driveName] = new DriveSpaceCacheEntry(
-                        TotalBytes: totalBytes,
-                        FreeBytes: freeBytes,
-                        HasExactFreeSpace: true,
-                        IsScanning: false
-                    );
-                } else if (_spaceCache.TryGetValue(driveName, out DriveSpaceCacheEntry existing)) {
-                    _spaceCache[driveName] = existing with { IsScanning = false };
-                } else {
-                    _spaceCache[driveName] = new DriveSpaceCacheEntry(0, 0, false, false);
-                }
-            }
         }
     }
 

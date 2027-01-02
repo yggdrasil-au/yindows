@@ -308,7 +308,11 @@ public static class DiskFormatter {
         }
 
         FatFileSystemType fat = new(partition);
-        return fat.TryFormat(ReadOnlySpan<char>.Empty, options);
+        bool formatted = fat.TryFormat(ReadOnlySpan<char>.Empty, options);
+        if (formatted) {
+            Fat32SpaceScanner.TrySeedFreshFat32FsInfo(partition);
+        }
+        return formatted;
     }
 
     public static bool IsMetadataGptPartition(Partition partition) {

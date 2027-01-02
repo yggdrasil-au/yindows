@@ -148,6 +148,7 @@ public sealed record BackgroundSettings(
 
 public enum UiAssetKind {
     Font,
+    BootSpinnerFont,
     DesktopWallpaper,
     LockWallpaper,
     Cursor,
@@ -199,6 +200,7 @@ public interface IAssetService {
         return false;
     }
     AssetLoadResult LoadFontBytes();
+    AssetLoadResult LoadBootSpinnerFontBytes() => new(UiAssetKind.BootSpinnerFont, false, string.Empty, null, 0, 0, null, "Boot spinner font unavailable.");
     AssetLoadResult LoadCursorImage();
     AssetLoadResult LoadStartLogoImage();
     AssetLoadResult LoadWallpaperImage(UiAssetKind kind, string path);

@@ -57,6 +57,14 @@ internal static class Program {
         TryStageAsset(
             builder,
             stagedPaths,
+            Path.Combine(windowsDir, "Boot", "Fonts", "segoe_slboot.ttf"),
+            @"Windows\Boot\Fonts\segoe_slboot.ttf",
+            File.ReadAllBytes
+        );
+
+        TryStageAsset(
+            builder,
+            stagedPaths,
             Path.Combine(windowsDir, "Web", "Wallpaper", "Windows", "img0.jpg"),
             @"Windows\Web\Wallpaper\Windows\img0.png",
             path => RenderCoverPng(path, WallpaperWidth, WallpaperHeight)
@@ -164,6 +172,7 @@ internal static class Program {
         }
 
         CopyLive(Path.Combine(windowsDir, "Fonts", "segoeui.ttf"), @"Windows\Fonts\segoeui.ttf", File.ReadAllBytes);
+        CopyLive(Path.Combine(windowsDir, "Boot", "Fonts", "segoe_slboot.ttf"), @"Windows\Boot\Fonts\segoe_slboot.ttf", File.ReadAllBytes);
         CopyLive(Path.Combine(windowsDir, "Web", "Wallpaper", "Windows", "img0.jpg"), @"Windows\Web\Wallpaper\Windows\img0.png", path => RenderCoverPng(path, WallpaperWidth, WallpaperHeight));
         CopyLive(Path.Combine(windowsDir, "Web", "Screen", "img100.jpg"), @"Windows\Web\Screen\img100.png", path => RenderCoverPng(path, WallpaperWidth, WallpaperHeight));
         CopyLive(Path.Combine(windowsDir, "Cursors", "aero_arrow.cur"), @"Windows\Cursors\aero_arrow.png", path => RenderCursorPng(path, IconSize));
