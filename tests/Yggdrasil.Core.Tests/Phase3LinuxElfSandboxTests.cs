@@ -411,4 +411,56 @@ public sealed class Phase3LinuxElfSandboxTests {
         Assert.Contains("link+unlink=ok", res.StandardOutput);
         Assert.Contains(@"C:\Yindows\Compat\Linux\linux_pie_args\rootfs\tmp\pie_hardlink.txt", fs.Files.Keys);
     }
+
+    [Fact]
+    public void LinuxSyscalls_EnforceMprotect_FdChecks_NanosleepValidation_AndExplicitEnosys() {
+        X64VirtualMemory mem = new(0x40_0000UL, new byte[4096]);
+        FakeFileSystem fs = new();
+        LinuxSandboxEnvironment env = new(123, "syscall_test", "/bin/test", null, mem, fs, new FakeVolumeService(), new FakeClock());
+
+        ulong[] Call(ulong nr, ulong a1 = 0, ulong a2 = 0, ulong a3 = 0, ulong a4 = 0) {
+            ulong[] r = new ulong[16];
+            r[X64CpuEmulator.RAX] = nr;
+            r[X64CpuEmulator.RDI] = a1;
+            r[X64CpuEmulator.RSI] = a2;
+            r[X64CpuEmulator.RDX] = a3;
+            r[X64CpuEmulator.R10] = a4;
+            return r;
+        }
+
+        // mprotect: unaligned -> EINVAL, unmapped -> ENOMEM, valid read-only -> traps write.
+        ulong page = mem.MapRegion(0, 4096, "prot-page", writable: true);
+        Assert.Equal(-22L, env.HandleSyscall(Call(10, page + 1, 4096, 1)));
+        Assert.Equal(-12L, env.HandleSyscall(Call(10, 0x1000_0000UL, 4096, 1)));
+        Assert.Equal(0L, env.HandleSyscall(Call(10, page, 4096, 1))); // PROT_READ
+        Assert.Throws<X64TrapException>(() => mem.WriteU8(page, 0x42));
+        Assert.Equal(0L, env.HandleSyscall(Call(10, page, 4096, 3))); // PROT_READ | PROT_WRITE
+        mem.WriteU8(page, 0x42);
+
+        // fd checks on fsync (74) and flock (73).
+        Assert.Equal(-9L, env.HandleSyscall(Call(74, 999)));
+        Assert.Equal(-9L, env.HandleSyscall(Call(73, 999, 2)));
+        Assert.Equal(0L, env.HandleSyscall(Call(74, 1)));
+
+        // nanosleep (35) validation.
+        Assert.Equal(-14L, env.HandleSyscall(Call(35, 0, 0))); // EFAULT
+        mem.WriteU64(page, 0);
+        mem.WriteU64(page + 8, 1_500_000_000UL); // invalid tv_nsec
+        Assert.Equal(-22L, env.HandleSyscall(Call(35, page, 0)));
+        mem.WriteU64(page + 8, 1000UL);
+        Assert.Equal(0L, env.HandleSyscall(Call(35, page, 0)));
+
+        // getpgid (121) & setuid (105).
+        Assert.Equal(123L, env.HandleSyscall(Call(121, 0)));
+        Assert.Equal(-3L, env.HandleSyscall(Call(121, 9999))); // ESRCH
+        Assert.Equal(-1L, env.HandleSyscall(Call(105, 0)));    // EPERM
+        Assert.Equal(0L, env.HandleSyscall(Call(105, 1000)));
+
+        // Unsupported subsystems explicitly return -ENOSYS (-38).
+        Assert.Equal(-38L, env.HandleSyscall(Call(232))); // epoll_wait
+        Assert.Equal(-38L, env.HandleSyscall(Call(233))); // epoll_ctl
+        Assert.Equal(-38L, env.HandleSyscall(Call(270))); // pselect6
+        Assert.Equal(-38L, env.HandleSyscall(Call(271))); // ppoll
+        Assert.Equal(-38L, env.HandleSyscall(Call(237))); // mbind
+    }
 }

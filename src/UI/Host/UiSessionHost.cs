@@ -48,6 +48,9 @@ public sealed class UiSessionHost : IUiSessionHost {
     private readonly IContextMenuService _contextMenu;
     private readonly IKeyDebugLogService? _keyDebugLog;
     private readonly ISystemVolumeService? _volumes;
+    private readonly IProcessManager? _processManager;
+    private readonly INetworkService? _networkService;
+    private readonly Action? _onOpenNetworkSettings;
     private readonly LiveBackgroundController _liveBackground;
     private Action<BootEntry>? _onApplyBootTarget;
 
@@ -82,7 +85,10 @@ public sealed class UiSessionHost : IUiSessionHost {
         IClipboardService? clipboardService = null,
         IContextMenuService? contextMenu = null,
         IKeyDebugLogService? keyDebugLog = null,
-        ISystemVolumeService? systemVolume = null
+        ISystemVolumeService? systemVolume = null,
+        IProcessManager? processManager = null,
+        INetworkService? networkService = null,
+        Action? onOpenNetworkSettings = null
     ) {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _inputService = inputService ?? throw new ArgumentNullException(nameof(inputService));
@@ -103,6 +109,9 @@ public sealed class UiSessionHost : IUiSessionHost {
         _contextMenu = contextMenu ?? new ContextMenuOverlay();
         _keyDebugLog = keyDebugLog;
         _volumes = systemVolume;
+        _processManager = processManager;
+        _networkService = networkService;
+        _onOpenNetworkSettings = onOpenNetworkSettings;
         _liveBackground = new LiveBackgroundController(log);
     }
 
@@ -203,6 +212,10 @@ public sealed class UiSessionHost : IUiSessionHost {
 
         if (_currentKind != ScreenKind.BootSplash && _volumes is not null && _volumes.HasPendingDriveSpaceScans) {
             _volumes.PumpDriveSpaceScanStep(maxChunks: 2);
+        }
+
+        if (_currentKind == ScreenKind.Desktop && _processManager is not null && _processManager.HasRunningCooperativeProcesses) {
+            _processManager.PumpRunningProcesses(instructionsPerSlice: 25_000);
         }
 
         UiTransitionRequest request = _activeScreen.Update(screenInput, localNow);
@@ -553,7 +566,10 @@ public sealed class UiSessionHost : IUiSessionHost {
                 _bootEnvironment,
                 _liveBackground,
                 _contextMenu,
-                _clipboardService
+                _clipboardService,
+                _networkService,
+                _registryService,
+                _onOpenNetworkSettings
             );
             _desktopView = desktop;
             _bootSplashView = null;

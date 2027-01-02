@@ -157,19 +157,93 @@ public sealed class X64VirtualMemory {
     }
 
     public bool UnmapRegion(ulong va, int size) {
-        if (size <= 0) {
+        if (size <= 0 || (va & 0xFFFUL) != 0) {
             return false;
         }
+        ulong alignedLen = ((ulong)size + 4095UL) & ~4095UL;
+        ulong end = unchecked(va + alignedLen);
+        if (end <= va) {
+            return false;
+        }
+
         bool removed = false;
-        ulong end = unchecked(va + (ulong)size);
         for (int i = _extraRegions.Count - 1; i >= 0; i--) {
             X64MappedRegion reg = _extraRegions[i];
-            if (reg.BaseVa >= va && reg.EndVa <= end) {
-                _extraRegions.RemoveAt(i);
-                removed = true;
+            if (!RangesOverlap(va, end, reg.BaseVa, reg.EndVa)) {
+                continue;
             }
+
+            removed = true;
+            _extraRegions.RemoveAt(i);
+            AddSplitRemainder(reg, va, end);
         }
         return removed;
+    }
+
+    public bool TryProtectRegion(ulong va, int size, bool writable) {
+        if (size <= 0 || (va & 0xFFFUL) != 0) {
+            return false;
+        }
+        ulong alignedLen = ((ulong)size + 4095UL) & ~4095UL;
+        ulong end = unchecked(va + alignedLen);
+        if (end <= va || !IsRangeFullyMapped(va, end)) {
+            return false;
+        }
+
+        for (int i = _extraRegions.Count - 1; i >= 0; i--) {
+            X64MappedRegion reg = _extraRegions[i];
+            if (!RangesOverlap(va, end, reg.BaseVa, reg.EndVa)) {
+                continue;
+            }
+
+            _extraRegions.RemoveAt(i);
+            ulong overlapStart = Math.Max(reg.BaseVa, va);
+            ulong overlapEnd = Math.Min(reg.EndVa, end);
+            AddSplitRemainder(reg, overlapStart, overlapEnd);
+
+            int midOff = (int)(overlapStart - reg.BaseVa);
+            int midLen = (int)(overlapEnd - overlapStart);
+            byte[] midBytes = new byte[midLen];
+            Array.Copy(reg.Bytes, midOff, midBytes, 0, midLen);
+            _extraRegions.Add(new X64MappedRegion(overlapStart, midBytes, reg.Name, writable));
+        }
+
+        return true;
+    }
+
+    public void ClearExtraRegions() {
+        _extraRegions.Clear();
+    }
+
+    private void AddSplitRemainder(X64MappedRegion reg, ulong cutStart, ulong cutEnd) {
+        if (reg.BaseVa < cutStart) {
+            int prefixLen = (int)(cutStart - reg.BaseVa);
+            byte[] prefix = new byte[prefixLen];
+            Array.Copy(reg.Bytes, 0, prefix, 0, prefixLen);
+            _extraRegions.Add(new X64MappedRegion(reg.BaseVa, prefix, reg.Name, reg.Writable));
+        }
+        if (reg.EndVa > cutEnd) {
+            int suffixOff = (int)(cutEnd - reg.BaseVa);
+            int suffixLen = (int)(reg.EndVa - cutEnd);
+            byte[] suffix = new byte[suffixLen];
+            Array.Copy(reg.Bytes, suffixOff, suffix, 0, suffixLen);
+            _extraRegions.Add(new X64MappedRegion(cutEnd, suffix, reg.Name, reg.Writable));
+        }
+    }
+
+    private bool IsRangeFullyMapped(ulong start, ulong end) {
+        ulong cursor = start;
+        while (cursor < end) {
+            if (!TryGetRegionInfo(cursor, out ulong regBase, out int regSize, out _)) {
+                return false;
+            }
+            ulong regEnd = unchecked(regBase + (ulong)regSize);
+            if (regEnd <= cursor) {
+                return false;
+            }
+            cursor = regEnd;
+        }
+        return true;
     }
 
     public bool TryGetRegionInfo(ulong va, out ulong regionBase, out int regionSize, out bool writable) {
@@ -258,8 +332,17 @@ public sealed class X64VirtualMemory {
     }
 
     private bool TryResolve(ulong addr, int len, out byte[]? buffer, out int offset) {
+        return TryResolveCore(addr, len, forWrite: false, out buffer, out offset, out _);
+    }
+
+    private bool TryResolveForWrite(ulong addr, int len, out byte[]? buffer, out int offset, out bool readOnlyFault) {
+        return TryResolveCore(addr, len, forWrite: true, out buffer, out offset, out readOnlyFault);
+    }
+
+    private bool TryResolveCore(ulong addr, int len, bool forWrite, out byte[]? buffer, out int offset, out bool readOnlyFault) {
         buffer = null;
         offset = 0;
+        readOnlyFault = false;
         if (len < 0) {
             return false;
         }
@@ -309,6 +392,10 @@ public sealed class X64VirtualMemory {
             if (addr >= reg.BaseVa && addr - reg.BaseVa <= (ulong)reg.Bytes.Length) {
                 ulong rel = addr - reg.BaseVa;
                 if (rel + (ulong)len <= (ulong)reg.Bytes.Length) {
+                    if (forWrite && !reg.Writable) {
+                        readOnlyFault = true;
+                        return false;
+                    }
                     buffer = reg.Bytes;
                     offset = (int)rel;
                     return true;
@@ -355,23 +442,23 @@ public sealed class X64VirtualMemory {
     }
 
     public void WriteU8(ulong addr, byte val) {
-        if (!TryResolve(addr, 1, out byte[]? buf, out int off) || buf is null) {
-            throw new X64TrapException($"Access violation writing 1 byte at 0x{addr:X16}.");
+        if (!TryResolveForWrite(addr, 1, out byte[]? buf, out int off, out bool ro) || buf is null) {
+            throw new X64TrapException(ro ? $"Write protection fault at 0x{addr:X16}." : $"Access violation writing 1 byte at 0x{addr:X16}.");
         }
         buf[off] = val;
     }
 
     public void WriteU16(ulong addr, ushort val) {
-        if (!TryResolve(addr, 2, out byte[]? buf, out int off) || buf is null) {
-            throw new X64TrapException($"Access violation writing 2 bytes at 0x{addr:X16}.");
+        if (!TryResolveForWrite(addr, 2, out byte[]? buf, out int off, out bool ro) || buf is null) {
+            throw new X64TrapException(ro ? $"Write protection fault at 0x{addr:X16}." : $"Access violation writing 2 bytes at 0x{addr:X16}.");
         }
         buf[off] = (byte)val;
         buf[off + 1] = (byte)(val >> 8);
     }
 
     public void WriteU32(ulong addr, uint val) {
-        if (!TryResolve(addr, 4, out byte[]? buf, out int off) || buf is null) {
-            throw new X64TrapException($"Access violation writing 4 bytes at 0x{addr:X16}.");
+        if (!TryResolveForWrite(addr, 4, out byte[]? buf, out int off, out bool ro) || buf is null) {
+            throw new X64TrapException(ro ? $"Write protection fault at 0x{addr:X16}." : $"Access violation writing 4 bytes at 0x{addr:X16}.");
         }
         buf[off] = (byte)val;
         buf[off + 1] = (byte)(val >> 8);
@@ -380,8 +467,8 @@ public sealed class X64VirtualMemory {
     }
 
     public void WriteU64(ulong addr, ulong val) {
-        if (!TryResolve(addr, 8, out byte[]? buf, out int off) || buf is null) {
-            throw new X64TrapException($"Access violation writing 8 bytes at 0x{addr:X16}.");
+        if (!TryResolveForWrite(addr, 8, out byte[]? buf, out int off, out bool ro) || buf is null) {
+            throw new X64TrapException(ro ? $"Write protection fault at 0x{addr:X16}." : $"Access violation writing 8 bytes at 0x{addr:X16}.");
         }
         WriteU64Direct(buf, off, val);
     }
@@ -405,8 +492,8 @@ public sealed class X64VirtualMemory {
         if (srcOffset < 0 || srcOffset + len > src.Length) {
             throw new X64TrapException("Source buffer bounds error in x86-64 memory write.");
         }
-        if (!TryResolve(addr, len, out byte[]? buf, out int off) || buf is null) {
-            throw new X64TrapException($"Access violation writing {len} bytes at 0x{addr:X16}.");
+        if (!TryResolveForWrite(addr, len, out byte[]? buf, out int off, out bool ro) || buf is null) {
+            throw new X64TrapException(ro ? $"Write protection fault at 0x{addr:X16}." : $"Access violation writing {len} bytes at 0x{addr:X16}.");
         }
         Array.Copy(src, srcOffset, buf, off, len);
     }
@@ -415,8 +502,8 @@ public sealed class X64VirtualMemory {
         if (len <= 0) {
             return;
         }
-        if (!TryResolve(addr, len, out byte[]? buf, out int off) || buf is null) {
-            throw new X64TrapException($"Access violation filling {len} bytes at 0x{addr:X16}.");
+        if (!TryResolveForWrite(addr, len, out byte[]? buf, out int off, out bool ro) || buf is null) {
+            throw new X64TrapException(ro ? $"Write protection fault at 0x{addr:X16}." : $"Access violation filling {len} bytes at 0x{addr:X16}.");
         }
         Array.Fill(buf, value, off, len);
     }

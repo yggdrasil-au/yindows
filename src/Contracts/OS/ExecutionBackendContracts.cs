@@ -55,10 +55,44 @@ public sealed record ExecutionBackendInfo(
     string Diagnostics
 );
 
+public enum ExecutionStepStatus {
+    Running,
+    Completed,
+    Trapped,
+    Cancelled,
+}
+
+public sealed record ExecutionStepOutcome(
+    ExecutionStepStatus Status,
+    int ExitCode,
+    long InstructionsDelta,
+    long TotalInstructions,
+    string? TrapReason
+);
+
+public sealed record ExecutionSessionRequest(
+    ulong EntryPointVa,
+    ulong InitialRsp,
+    bool PushReturnSentinel,
+    int MaxInstructions
+);
+
+public interface IExecutionCallbackInvoker {
+    ulong InvokeCallback(ulong functionVa, ulong a1, ulong a2, ulong a3, ulong a4, int maxInstructions = 500_000);
+}
+
+public interface IExecutionSession : IExecutionCallbackInvoker, IDisposable {
+    bool IsFinished { get; }
+    long InstructionsExecuted { get; }
+    ExecutionStepOutcome Step(int maxInstructions);
+    void Cancel(string reason);
+}
+
 public interface IAddressSpace : IDisposable {
     int TotalMappedBytes { get; }
     ulong TryMap(ulong preferredVa, int length, MemoryProtection protection, string label);
     bool TryUnmap(ulong va, int length);
+    bool TryProtect(ulong va, int length, MemoryProtection protection) => false;
     bool TryCopyFromUser(ulong userVa, Span<byte> destination);
     bool TryCopyToUser(ulong userVa, ReadOnlySpan<byte> source);
 }

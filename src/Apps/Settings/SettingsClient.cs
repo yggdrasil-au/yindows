@@ -14,6 +14,7 @@ public enum SettingsPage {
     Personalization = 1,
     TimeAndLanguage = 2,
     Accounts = 3,
+    Network = 4,
 }
 
 public sealed class SettingsClient : IWindowClient {
@@ -129,6 +130,7 @@ public sealed class SettingsClient : IWindowClient {
     private readonly IUserVaultService? _vault;
     private readonly IClipboardService? _clipboard;
     private readonly IContextMenuService? _contextMenu;
+    private readonly NetworkSettingsTab _networkTab;
     private readonly List<UiActionButton> _buttons = new();
 
     private IWindowHost? _host;
@@ -182,7 +184,8 @@ public sealed class SettingsClient : IWindowClient {
         IKernelLog? log = null,
         IUserVaultService? vault = null,
         IClipboardService? clipboard = null,
-        IContextMenuService? contextMenu = null
+        IContextMenuService? contextMenu = null,
+        INetworkService? network = null
     ) {
         _displayMode = displayMode ?? throw new ArgumentNullException(nameof(displayMode));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -194,6 +197,15 @@ public sealed class SettingsClient : IWindowClient {
         _vault = vault;
         _clipboard = clipboard;
         _contextMenu = contextMenu;
+        _networkTab = new NetworkSettingsTab(
+            network,
+            _registry,
+            IsActiveSessionElevated,
+            SetStatus,
+            () => _host?.Invalidate(),
+            _clipboard,
+            _contextMenu
+        );
     }
 
     /* :: :: Constructor :: END :: */
@@ -208,6 +220,8 @@ public sealed class SettingsClient : IWindowClient {
     public int SelectedAccountIndex => _selectedAccountIndex;
     public bool IsUacElevated => _elevatedByUsername is not null;
     public string? ElevatedByUsername => _elevatedByUsername;
+    public bool IsOpen => _host is not null;
+    public NetworkSettingsTab NetworkTab => _networkTab;
 
     public IReadOnlyList<UiRect> GetButtonBoundsSnapshot() {
         UiRect[] snapshot = new UiRect[_buttons.Count];
@@ -276,6 +290,17 @@ public sealed class SettingsClient : IWindowClient {
 
         if (input.LeftJustPressed && nextHover >= 0 && nextHover < _buttons.Count) {
             ExecuteButtonAction(_buttons[nextHover]);
+        }
+
+        if (_activePage == SettingsPage.Network) {
+            bool tabChanged = _networkTab.HandlePointer(input);
+            if (isFocused && input.Keys.Count > 0 && _networkTab.HandleKeyInput(input.Keys)) {
+                tabChanged = true;
+            }
+            if (tabChanged) {
+                _host?.Invalidate();
+            }
+            return;
         }
 
         if (input.RightJustPressed && _contextMenu is not null && nextHover >= 0 && nextHover < _buttons.Count && _activePage == SettingsPage.Accounts) {
@@ -752,7 +777,7 @@ public sealed class SettingsClient : IWindowClient {
 
         compositor.DrawText("Settings", sidebarRect.X + pad, sidebarRect.Y + pad, headerFont, TextPrimaryArgb);
 
-        string[] labels = { "Display", "Personalization", "Time & Language", "Accounts" };
+        string[] labels = { "Display", "Personalization", "Time & Language", "Accounts", "Network & Internet" };
         for (int index = 0; index < _buttons.Count; index++) {
             UiActionButton btn = _buttons[index];
             if (btn.Kind != ActionKind.NavPage) {
@@ -788,6 +813,9 @@ public sealed class SettingsClient : IWindowClient {
                 break;
             case SettingsPage.Accounts:
                 RenderAccountsPage(compositor, contentRect);
+                break;
+            case SettingsPage.Network:
+                _networkTab.Render(compositor, contentRect);
                 break;
         }
     }
@@ -1428,7 +1456,7 @@ public sealed class SettingsClient : IWindowClient {
         int navY = _clientBounds.Y + s(48);
         int navH = s(36);
         int navGap = s(4);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             _buttons.Add(new UiActionButton(
                 new UiRect(_clientBounds.X + navPad, navY + i * (navH + navGap), Math.Max(20, sidebarWidth - navPad * 2), navH),
                 ActionKind.NavPage,
@@ -1444,6 +1472,9 @@ public sealed class SettingsClient : IWindowClient {
         int gap = s(8);
 
         switch (_activePage) {
+            case SettingsPage.Network:
+                _networkTab.RebuildLayout(content, scale, measureH);
+                break;
             case SettingsPage.Display: {
                 int titleH = measureH(20);
                 int bodyH = measureH(13);
@@ -1938,6 +1969,9 @@ public sealed class SettingsClient : IWindowClient {
                     break;
                 }
             }
+        }
+        if (_activePage == SettingsPage.Network) {
+            _networkTab.SyncFromService();
         }
     }
 

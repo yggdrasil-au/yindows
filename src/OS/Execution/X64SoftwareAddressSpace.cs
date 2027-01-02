@@ -36,11 +36,15 @@ public sealed class X64SoftwareAddressSpace : IAddressSpace {
         if (_disposed || length <= 0 || !IsValidUserRange(va, length)) {
             return false;
         }
-        if (!_memory.IsMapped(va, length)) {
+        return _memory.UnmapRegion(va, length);
+    }
+
+    public bool TryProtect(ulong va, int length, MemoryProtection protection) {
+        if (_disposed || length <= 0 || !IsValidUserRange(va, length)) {
             return false;
         }
-        _memory.UnmapRegion(va, length);
-        return true;
+        bool writable = (protection & MemoryProtection.Write) != 0;
+        return _memory.TryProtectRegion(va, length, writable);
     }
 
     public bool TryCopyFromUser(ulong userVa, Span<byte> destination) {
@@ -75,8 +79,14 @@ public sealed class X64SoftwareAddressSpace : IAddressSpace {
         return true;
     }
 
+    internal X64VirtualMemory? BackingMemory => _disposed ? null : _memory;
+
     public void Dispose() {
+        if (_disposed) {
+            return;
+        }
         _disposed = true;
+        _memory.ClearExtraRegions();
     }
 
     public static bool IsValidUserRange(ulong userVa, int length) {

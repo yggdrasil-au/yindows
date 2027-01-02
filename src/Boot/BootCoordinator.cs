@@ -10,6 +10,7 @@ using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Kernel.HAL;
 using yggdrasilKernel.Kernel.Storage;
 using yggdrasilKernel.Kernel.Vfs;
+using yggdrasilKernel.OS.Network;
 using yggdrasilKernel.PreOs.Shell;
 using yggdrasilKernel.UI.Host;
 
@@ -93,6 +94,7 @@ public sealed class BootCoordinator {
 
         _services.Time.InitializeFromRegistry();
         _services.Accounts.Load();
+        NetworkConfigStore.LoadAndApply(_services.Registry, _services.Network, _services.Log);
 
         _services.Log.Info(LogSource, "Boot services initialized.");
     }

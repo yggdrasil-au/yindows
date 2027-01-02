@@ -27,6 +27,13 @@ public static class OsRegistryKeys {
     public const string DisplayWidth = @"HKLM\System\Display\Width";
     public const string DisplayHeight = @"HKLM\System\Display\Height";
     public const string DisplayScalePercent = @"HKLM\System\Display\ScalePercent";
+    public const string NetworkEnabled = @"HKLM\System\Network\Enabled";
+    public const string NetworkMode = @"HKLM\System\Network\Mode";
+    public const string NetworkIpAddress = @"HKLM\System\Network\IpAddress";
+    public const string NetworkSubnetMask = @"HKLM\System\Network\SubnetMask";
+    public const string NetworkGateway = @"HKLM\System\Network\Gateway";
+    public const string NetworkDnsServers = @"HKLM\System\Network\DnsServers";
+    public const string NetworkHostName = @"HKLM\System\Network\HostName";
 }
 
 public sealed class OsRegistryService : IRegistryService {

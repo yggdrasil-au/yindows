@@ -22,7 +22,8 @@ public sealed record ProcessStartRequest(
     string WorkingDirectory,
     int MaxFuel = 5_000_000,
     bool AllowGui = true,
-    bool SpawnConsoleHost = false
+    bool SpawnConsoleHost = false,
+    bool RunCooperatively = false
 );
 
 public interface IConsoleHostLauncher {
@@ -59,4 +60,7 @@ public interface IProcessManager {
     ProcessExecutionResult Launch(ProcessStartRequest request);
     bool KillProcess(int pid, out string message);
     void ClearExitedProcesses();
+    bool HasRunningCooperativeProcesses => false;
+    int PumpRunningProcesses(int instructionsPerSlice = 50_000) => 0;
+    int GetProcessHandleCount(int pid) => 0;
 }

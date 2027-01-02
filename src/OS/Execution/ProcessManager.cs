@@ -22,11 +22,37 @@ public sealed class ProcessManager : IProcessManager {
     private const string LogSource = "ProcessManager";
 
     private sealed class ProcessRecord {
-        public ProcessRecord(ProcessInfo info) {
+        public ProcessRecord(ProcessInfo info, IHandleTable handleTable) {
             Info = info;
+            HandleTable = handleTable;
         }
         public ProcessInfo Info { get; set; }
         public long AccumulatedInstructions { get; set; }
+        public IHandleTable HandleTable { get; }
+        public IAddressSpace? AddressSpace { get; set; }
+        public IExecutionSession? Session { get; set; }
+        public Action? OnReclaim { get; set; }
+        public Func<ExecutionStepOutcome, ProcessExecutionResult>? CompleteCooperative { get; set; }
+        public bool IsCooperative { get; set; }
+        public bool ResourcesReclaimed { get; private set; }
+        public int ReclaimCount { get; private set; }
+
+        public void ReclaimResources() {
+            if (ResourcesReclaimed) {
+                return;
+            }
+            ResourcesReclaimed = true;
+            ReclaimCount++;
+            OnReclaim?.Invoke();
+            OnReclaim = null;
+            HandleTable.CloseAll();
+            Session?.Dispose();
+            Session = null;
+            AddressSpace?.Dispose();
+            AddressSpace = null;
+            IsCooperative = false;
+            CompleteCooperative = null;
+        }
     }
 
     private readonly IFileSystemService _fileSystem;
@@ -39,6 +65,8 @@ public sealed class ProcessManager : IProcessManager {
     private IConsoleHostLauncher? _consoleHostLauncher;
     private readonly List<ProcessRecord> _processes = new();
     private int _nextPid = 100;
+    private int? _pendingDelegatedPid;
+    private string? _pendingDelegatedPath;
 
     public ProcessManager(
         IFileSystemService fileSystem,
@@ -83,13 +111,81 @@ public sealed class ProcessManager : IProcessManager {
         return snapshot;
     }
 
-    public ProcessInfo? GetProcess(int pid) {
+    public bool HasRunningCooperativeProcesses {
+        get {
+            for (int i = 0; i < _processes.Count; i++) {
+                if (_processes[i].IsCooperative && _processes[i].Info.State == ProcessState.Running) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public int GetProcessHandleCount(int pid) {
+        ProcessRecord? rec = FindRecord(pid);
+        return rec is null ? 0 : rec.HandleTable.Count;
+    }
+
+    internal int GetProcessReclaimCount(int pid) {
+        ProcessRecord? rec = FindRecord(pid);
+        return rec is null ? 0 : rec.ReclaimCount;
+    }
+
+    internal bool TryRegisterProcessForTest(ProcessInfo info, out int pid) {
+        pid = info.Pid;
+        if (!HasCapacityForProcess()) {
+            return false;
+        }
+        ProcessRecord? rec = TryTrackProcess(info, new ProcessHandleTable());
+        if (rec is null) {
+            return false;
+        }
+        if (info.Pid >= _nextPid) {
+            _nextPid = info.Pid + 1;
+        }
+        return true;
+    }
+
+    public int PumpRunningProcesses(int instructionsPerSlice = 50_000) {
+        int slice = Math.Max(100, instructionsPerSlice);
+        int pumped = 0;
+        for (int i = 0; i < _processes.Count; i++) {
+            ProcessRecord rec = _processes[i];
+            if (!rec.IsCooperative || rec.Info.State != ProcessState.Running || rec.Session is null) {
+                continue;
+            }
+            pumped++;
+            ExecutionStepOutcome step = rec.Session.Step(slice);
+            rec.AccumulatedInstructions = step.TotalInstructions;
+            if (step.Status == ExecutionStepStatus.Running) {
+                rec.Info = rec.Info with {
+                    InstructionsExecuted = step.TotalInstructions,
+                    LinearMemoryBytes = rec.AddressSpace?.TotalMappedBytes ?? rec.Info.LinearMemoryBytes,
+                };
+                continue;
+            }
+
+            if (rec.CompleteCooperative is not null) {
+                rec.CompleteCooperative(step);
+            } else {
+                rec.ReclaimResources();
+            }
+        }
+        return pumped;
+    }
+
+    private ProcessRecord? FindRecord(int pid) {
         for (int i = 0; i < _processes.Count; i++) {
             if (_processes[i].Info.Pid == pid) {
-                return _processes[i].Info;
+                return _processes[i];
             }
         }
         return null;
+    }
+
+    public ProcessInfo? GetProcess(int pid) {
+        return FindRecord(pid)?.Info;
     }
 
     public ProcessExecutionResult Launch(ProcessStartRequest request) {
@@ -155,7 +251,11 @@ public sealed class ProcessManager : IProcessManager {
             return delegated;
         }
 
-        int pid = _nextPid++;
+        if (!HasCapacityForProcess()) {
+            return FailResult(path, $"Process table limit reached ({MaxProcessEntries} active processes).");
+        }
+
+        int pid = ConsumeOrAllocatePid(path);
         DateTime startedUtc = _clock.GetUtcNow();
         WasmSyscallContext syscalls = new(
             pid,
@@ -193,7 +293,10 @@ public sealed class ProcessManager : IProcessManager {
             instance.Memory.Length,
             "Starting..."
         );
-        ProcessRecord record = TrackProcess(initialInfo);
+        ProcessRecord? record = TryTrackProcess(initialInfo, new ProcessHandleTable());
+        if (record is null) {
+            return FailResult(path, $"Process table limit reached ({MaxProcessEntries} active processes).");
+        }
         WasmInterpreter interpreter = new();
 
         if (isGuiModule) {
@@ -213,6 +316,7 @@ public sealed class ProcessManager : IProcessManager {
                 message = $"PID {pid} ({rec.Info.Name}) is not running (state: {rec.Info.State}).";
                 return false;
             }
+            rec.Session?.Cancel("Terminated by user.");
             if (rec.Info.WindowId is int winId) {
                 _windowManager?.CloseWindow(winId);
             }
@@ -221,6 +325,7 @@ public sealed class ProcessManager : IProcessManager {
                 ExitedUtc = _clock.GetUtcNow(),
                 LastStatusMessage = "Terminated by user.",
             };
+            rec.ReclaimResources();
             message = $"Terminated PID {pid} ({rec.Info.Name}).";
             _log?.Info(LogSource, message);
             return true;
@@ -232,6 +337,7 @@ public sealed class ProcessManager : IProcessManager {
     public void ClearExitedProcesses() {
         for (int i = _processes.Count - 1; i >= 0; i--) {
             if (_processes[i].Info.State != ProcessState.Running) {
+                _processes[i].ReclaimResources();
                 _processes.RemoveAt(i);
             }
         }
@@ -403,6 +509,7 @@ public sealed class ProcessManager : IProcessManager {
         }
 
         _log?.Info(LogSource, $"PID {record.Info.Pid} ({record.Info.Name}) {statusMessage} ({record.AccumulatedInstructions} insns).");
+        record.ReclaimResources();
         return new ProcessExecutionResult(
             finalState == ProcessState.Exited,
             record.Info,
@@ -412,16 +519,44 @@ public sealed class ProcessManager : IProcessManager {
         );
     }
 
-    private ProcessRecord TrackProcess(ProcessInfo info) {
+    private bool HasCapacityForProcess() {
+        if (_processes.Count < MaxProcessEntries) {
+            return true;
+        }
+        for (int i = 0; i < _processes.Count; i++) {
+            if (_processes[i].Info.State != ProcessState.Running) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int ConsumeOrAllocatePid(string path) {
+        if (_pendingDelegatedPid is int reserved
+            && string.Equals(_pendingDelegatedPath, path, StringComparison.OrdinalIgnoreCase)) {
+            _pendingDelegatedPid = null;
+            _pendingDelegatedPath = null;
+            return reserved;
+        }
+        return _nextPid++;
+    }
+
+    private ProcessRecord? TryTrackProcess(ProcessInfo info, IHandleTable handleTable) {
         if (_processes.Count >= MaxProcessEntries) {
+            bool evicted = false;
             for (int i = 0; i < _processes.Count; i++) {
                 if (_processes[i].Info.State != ProcessState.Running) {
+                    _processes[i].ReclaimResources();
                     _processes.RemoveAt(i);
+                    evicted = true;
                     break;
                 }
             }
+            if (!evicted) {
+                return null;
+            }
         }
-        ProcessRecord rec = new(info);
+        ProcessRecord rec = new(info, handleTable);
         _processes.Add(rec);
         return rec;
     }
@@ -462,6 +597,10 @@ public sealed class ProcessManager : IProcessManager {
             return delegated;
         }
 
+        if (!HasCapacityForProcess()) {
+            return FailResult(path, $"Process table limit reached ({MaxProcessEntries} active processes).");
+        }
+
         Pe32PlusImage image;
         try {
             image = Pe32PlusLoader.Load(binary);
@@ -469,8 +608,10 @@ public sealed class ProcessManager : IProcessManager {
             return FailResult(path, $"PE32+ load error: {ex.Message}");
         }
 
-        int pid = _nextPid++;
+        int pid = ConsumeOrAllocatePid(path);
         DateTime startedUtc = _clock.GetUtcNow();
+        ProcessHandleTable handleTable = new();
+        X64SoftwareAddressSpace addressSpace = new(image.Memory);
         ProcessInfo initialInfo = new(
             pid,
             name,
@@ -483,10 +624,15 @@ public sealed class ProcessManager : IProcessManager {
             null,
             null,
             0,
-            image.Memory.TotalAllocatedBytes,
+            addressSpace.TotalMappedBytes,
             "Starting Win32 sandbox..."
         );
-        ProcessRecord record = TrackProcess(initialInfo);
+        ProcessRecord? record = TryTrackProcess(initialInfo, handleTable);
+        if (record is null) {
+            addressSpace.Dispose();
+            return FailResult(path, $"Process table limit reached ({MaxProcessEntries} active processes).");
+        }
+        record.AddressSpace = addressSpace;
 
         string cmdLine = BuildTerminalRunCommand(path, request.Arguments);
         Win32SandboxEnvironment sandbox = new(
@@ -506,58 +652,90 @@ public sealed class ProcessManager : IProcessManager {
                     ExitedUtc = _clock.GetUtcNow(),
                     LastStatusMessage = msg,
                 };
+                record.ReclaimResources();
             },
-            image
+            image,
+            handleTable
         );
+        record.OnReclaim = sandbox.CloseAllResources;
 
-        X64ExecutionRequest execRequest = new(
+        ExecutionSessionRequest execRequest = new(
             image.EntryPointVa,
             image.Memory.InitialRsp,
             PushReturnSentinel: true,
             MaxInstructions: Math.Max(1000, request.MaxFuel)
         );
-        X64ExecutionOutcome outcome = _x64Backend.Execute(image.Memory, execRequest, sandbox, sandbox.AttachCpu);
-        int exitCode = outcome.ExitCode;
-        ProcessState finalState;
-        string statusMessage;
+        IExecutionSession session = _x64Backend.CreateSession(addressSpace, execRequest, sandbox);
+        record.Session = session;
+        sandbox.AttachCallbackInvoker(session);
 
-        if (outcome.Trapped) {
-            finalState = ProcessState.Trapped;
-            statusMessage = $"Win32 trap: {outcome.TrapReason}";
-            _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {outcome.TrapReason}");
-        } else if (sandbox.OpenedWindowId is int winId) {
-            finalState = ProcessState.Running;
-            statusMessage = $"Running GUI dialog in window #{winId}.";
-        } else {
-            finalState = ProcessState.Exited;
-            statusMessage = $"Exited with code {exitCode}.";
+        ProcessExecutionResult FinalizeWin32(ExecutionStepOutcome step) {
+            ProcessState finalState;
+            string statusMessage;
+            if (step.Status == ExecutionStepStatus.Trapped) {
+                finalState = ProcessState.Trapped;
+                statusMessage = $"Win32 trap: {step.TrapReason}";
+                _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {step.TrapReason}");
+            } else if (step.Status == ExecutionStepStatus.Cancelled) {
+                finalState = ProcessState.Terminated;
+                statusMessage = step.TrapReason ?? "Terminated by user.";
+            } else if (sandbox.OpenedWindowId is int winId) {
+                finalState = ProcessState.Running;
+                statusMessage = $"Running GUI dialog in window #{winId}.";
+            } else {
+                finalState = ProcessState.Exited;
+                statusMessage = $"Exited with code {step.ExitCode}.";
+            }
+
+            record.AccumulatedInstructions = step.TotalInstructions;
+            record.Info = record.Info with {
+                Kind = sandbox.OpenedWindowId.HasValue ? ProcessKind.Gui : record.Info.Kind,
+                State = finalState,
+                ExitCode = step.ExitCode,
+                ExitedUtc = finalState == ProcessState.Running ? null : _clock.GetUtcNow(),
+                WindowId = sandbox.OpenedWindowId,
+                InstructionsExecuted = step.TotalInstructions,
+                LinearMemoryBytes = addressSpace.TotalMappedBytes,
+                LastStatusMessage = statusMessage,
+            };
+
+            string stderr = sandbox.StandardError;
+            if (finalState == ProcessState.Trapped && stderr.Length == 0) {
+                stderr = statusMessage + "\n";
+            }
+
+            string stdout = sandbox.StandardOutput;
+            if (finalState != ProcessState.Running) {
+                record.ReclaimResources();
+            } else {
+                record.IsCooperative = false;
+            }
+
+            _log?.Info(LogSource, $"PID {pid} ({name}) [Win32/{_x64Backend.Name}] {statusMessage} ({step.TotalInstructions} insns).");
+            return new ProcessExecutionResult(
+                finalState == ProcessState.Exited || finalState == ProcessState.Running,
+                record.Info,
+                stdout,
+                stderr,
+                statusMessage
+            );
         }
 
-        record.AccumulatedInstructions = outcome.InstructionsExecuted;
-        record.Info = record.Info with {
-            Kind = sandbox.OpenedWindowId.HasValue ? ProcessKind.Gui : record.Info.Kind,
-            State = finalState,
-            ExitCode = exitCode,
-            ExitedUtc = finalState == ProcessState.Running ? null : _clock.GetUtcNow(),
-            WindowId = sandbox.OpenedWindowId,
-            InstructionsExecuted = outcome.InstructionsExecuted,
-            LinearMemoryBytes = image.Memory.TotalAllocatedBytes,
-            LastStatusMessage = statusMessage,
-        };
-
-        string stderr = sandbox.StandardError;
-        if (finalState == ProcessState.Trapped && stderr.Length == 0) {
-            stderr = statusMessage + "\n";
+        if (request.RunCooperatively) {
+            record.IsCooperative = true;
+            record.CompleteCooperative = FinalizeWin32;
+            record.Info = record.Info with { LastStatusMessage = "Running cooperatively..." };
+            return new ProcessExecutionResult(true, record.Info, string.Empty, string.Empty, "Running cooperatively.");
         }
 
-        _log?.Info(LogSource, $"PID {pid} ({name}) [Win32/{_x64Backend.Name}] {statusMessage} ({outcome.InstructionsExecuted} insns).");
-        return new ProcessExecutionResult(
-            finalState == ProcessState.Exited || finalState == ProcessState.Running,
-            record.Info,
-            sandbox.StandardOutput,
-            stderr,
-            statusMessage
-        );
+        ExecutionStepOutcome outcome;
+        while (true) {
+            outcome = session.Step(50_000);
+            if (outcome.Status != ExecutionStepStatus.Running) {
+                break;
+            }
+        }
+        return FinalizeWin32(outcome);
     }
 
     private ProcessExecutionResult LaunchLinuxElf64(
@@ -570,6 +748,10 @@ public sealed class ProcessManager : IProcessManager {
             return delegated;
         }
 
+        if (!HasCapacityForProcess()) {
+            return FailResult(path, $"Process table limit reached ({MaxProcessEntries} active processes).");
+        }
+
         Elf64Image image;
         try {
             image = Elf64Loader.Load(binary, path, request.Arguments);
@@ -577,8 +759,10 @@ public sealed class ProcessManager : IProcessManager {
             return FailResult(path, $"ELF64 load error: {ex.Message}");
         }
 
-        int pid = _nextPid++;
+        int pid = ConsumeOrAllocatePid(path);
         DateTime startedUtc = _clock.GetUtcNow();
+        ProcessHandleTable handleTable = new();
+        X64SoftwareAddressSpace addressSpace = new(image.Memory);
         ProcessInfo initialInfo = new(
             pid,
             name,
@@ -591,10 +775,15 @@ public sealed class ProcessManager : IProcessManager {
             null,
             null,
             0,
-            image.Memory.TotalAllocatedBytes,
+            addressSpace.TotalMappedBytes,
             "Starting Linux sandbox..."
         );
-        ProcessRecord record = TrackProcess(initialInfo);
+        ProcessRecord? record = TryTrackProcess(initialInfo, handleTable);
+        if (record is null) {
+            addressSpace.Dispose();
+            return FailResult(path, $"Process table limit reached ({MaxProcessEntries} active processes).");
+        }
+        record.AddressSpace = addressSpace;
 
         LinuxSandboxEnvironment sandbox = new(
             pid,
@@ -604,52 +793,77 @@ public sealed class ProcessManager : IProcessManager {
             image.Memory,
             _fileSystem,
             _volumes,
-            _clock
+            _clock,
+            handleTable
         );
+        record.OnReclaim = sandbox.CloseAllResources;
 
-        X64ExecutionRequest execRequest = new(
+        ExecutionSessionRequest execRequest = new(
             image.EntryPointVa,
             image.InitialRsp,
             PushReturnSentinel: false,
             MaxInstructions: Math.Max(1000, request.MaxFuel)
         );
-        X64ExecutionOutcome outcome = _x64Backend.Execute(image.Memory, execRequest, sandbox);
-        int exitCode = outcome.ExitCode;
-        ProcessState finalState;
-        string statusMessage;
+        IExecutionSession session = _x64Backend.CreateSession(addressSpace, execRequest, sandbox);
+        record.Session = session;
 
-        if (outcome.Trapped) {
-            finalState = ProcessState.Trapped;
-            statusMessage = $"Linux trap: {outcome.TrapReason}";
-            _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {outcome.TrapReason}");
-        } else {
-            finalState = ProcessState.Exited;
-            statusMessage = $"Exited with code {exitCode}.";
+        ProcessExecutionResult FinalizeLinux(ExecutionStepOutcome step) {
+            ProcessState finalState;
+            string statusMessage;
+            if (step.Status == ExecutionStepStatus.Trapped) {
+                finalState = ProcessState.Trapped;
+                statusMessage = $"Linux trap: {step.TrapReason}";
+                _log?.Warning(LogSource, $"PID {pid} ({name}) trapped: {step.TrapReason}");
+            } else if (step.Status == ExecutionStepStatus.Cancelled) {
+                finalState = ProcessState.Terminated;
+                statusMessage = step.TrapReason ?? "Terminated by user.";
+            } else {
+                finalState = ProcessState.Exited;
+                statusMessage = $"Exited with code {step.ExitCode}.";
+            }
+
+            record.AccumulatedInstructions = step.TotalInstructions;
+            record.Info = record.Info with {
+                State = finalState,
+                ExitCode = step.ExitCode,
+                ExitedUtc = _clock.GetUtcNow(),
+                InstructionsExecuted = step.TotalInstructions,
+                LinearMemoryBytes = addressSpace.TotalMappedBytes,
+                LastStatusMessage = statusMessage,
+            };
+
+            string stderr = sandbox.StandardError;
+            if (finalState == ProcessState.Trapped && stderr.Length == 0) {
+                stderr = statusMessage + "\n";
+            }
+            string stdout = sandbox.StandardOutput;
+            record.ReclaimResources();
+
+            _log?.Info(LogSource, $"PID {pid} ({name}) [Linux/{_x64Backend.Name}] {statusMessage} ({step.TotalInstructions} insns).");
+            return new ProcessExecutionResult(
+                finalState == ProcessState.Exited,
+                record.Info,
+                stdout,
+                stderr,
+                statusMessage
+            );
         }
 
-        record.AccumulatedInstructions = outcome.InstructionsExecuted;
-        record.Info = record.Info with {
-            State = finalState,
-            ExitCode = exitCode,
-            ExitedUtc = _clock.GetUtcNow(),
-            InstructionsExecuted = outcome.InstructionsExecuted,
-            LinearMemoryBytes = image.Memory.TotalAllocatedBytes,
-            LastStatusMessage = statusMessage,
-        };
-
-        string stderr = sandbox.StandardError;
-        if (finalState == ProcessState.Trapped && stderr.Length == 0) {
-            stderr = statusMessage + "\n";
+        if (request.RunCooperatively) {
+            record.IsCooperative = true;
+            record.CompleteCooperative = FinalizeLinux;
+            record.Info = record.Info with { LastStatusMessage = "Running cooperatively..." };
+            return new ProcessExecutionResult(true, record.Info, string.Empty, string.Empty, "Running cooperatively.");
         }
 
-        _log?.Info(LogSource, $"PID {pid} ({name}) [Linux/{_x64Backend.Name}] {statusMessage} ({outcome.InstructionsExecuted} insns).");
-        return new ProcessExecutionResult(
-            finalState == ProcessState.Exited,
-            record.Info,
-            sandbox.StandardOutput,
-            stderr,
-            statusMessage
-        );
+        ExecutionStepOutcome outcome;
+        while (true) {
+            outcome = session.Step(50_000);
+            if (outcome.Status != ExecutionStepStatus.Running) {
+                break;
+            }
+        }
+        return FinalizeLinux(outcome);
     }
 
     private bool TryDelegateToConsoleHost(
@@ -664,21 +878,32 @@ public sealed class ProcessManager : IProcessManager {
             return false;
         }
 
+        if (!HasCapacityForProcess()) {
+            result = FailResult(path, $"Process table limit reached ({MaxProcessEntries} active processes).");
+            return true;
+        }
+
         string commandLine = BuildTerminalRunCommand(path, request.Arguments);
-        int beforeCount = _processes.Count;
-        int? termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
+        int reservedPid = _nextPid++;
+        int? previousPid = _pendingDelegatedPid;
+        string? previousPath = _pendingDelegatedPath;
+        _pendingDelegatedPid = reservedPid;
+        _pendingDelegatedPath = path;
+
+        int? termWinId;
+        try {
+            termWinId = _consoleHostLauncher.LaunchCommandInTerminal(commandLine, request.WorkingDirectory, name);
+        } finally {
+            _pendingDelegatedPid = previousPid;
+            _pendingDelegatedPath = previousPath;
+        }
+
         if (termWinId is not int winId) {
             result = default!;
             return false;
         }
 
-        ProcessRecord? spawned = null;
-        for (int i = _processes.Count - 1; i >= beforeCount; i--) {
-            if (string.Equals(_processes[i].Info.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)) {
-                spawned = _processes[i];
-                break;
-            }
-        }
+        ProcessRecord? spawned = FindRecord(reservedPid);
         if (spawned is not null) {
             spawned.Info = spawned.Info with { WindowId = winId };
             string okMsg = $"Launched '{name}' in PowerShell (PID {spawned.Info.Pid}, Window #{winId}).";
@@ -689,7 +914,7 @@ public sealed class ProcessManager : IProcessManager {
 
         DateTime now = _clock.GetUtcNow();
         ProcessInfo pending = new(
-            -1,
+            reservedPid,
             name,
             path,
             personalityName,

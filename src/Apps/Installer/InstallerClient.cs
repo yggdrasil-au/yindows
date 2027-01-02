@@ -66,6 +66,7 @@ public sealed class InstallerClient : IWindowClient {
         ToggleCopyAssets,
         ToggleCreateConfig,
         ToggleTimeFormat,
+        ToggleUserRole,
         InstallNow,
         LogScrollUp,
         LogScrollDown,
@@ -99,8 +100,9 @@ public sealed class InstallerClient : IWindowClient {
     private bool _cleanFormatDisk;
     private string _formatConfirmText = string.Empty;
 
-    private string _adminUsername = "admin";
+    private string _adminUsername = "user";
     private string _adminPassword = string.Empty;
+    private PrivilegeLevel _initialUserPrivilege = PrivilegeLevel.Standard;
     private bool _copyAssets = true;
     private bool _createConfig = true;
     private bool _use24Hour;
@@ -382,6 +384,13 @@ public sealed class InstallerClient : IWindowClient {
                 _host?.Invalidate();
                 break;
 
+            case ControlKind.ToggleUserRole:
+                _initialUserPrivilege = _initialUserPrivilege == PrivilegeLevel.Standard
+                    ? PrivilegeLevel.Admin
+                    : PrivilegeLevel.Standard;
+                _host?.Invalidate();
+                break;
+
             case ControlKind.InstallNow:
                 RunInstall();
                 break;
@@ -430,7 +439,9 @@ public sealed class InstallerClient : IWindowClient {
             TimezoneId: _timeService.CurrentTimeZoneId,
             Use24HourTime: _use24Hour,
             OverwriteExisting: _overwriteExisting,
-            CleanFormatDisk: target.RequiresFormat || (_cleanFormatDisk && target.DiskIndex.HasValue));
+            CleanFormatDisk: target.RequiresFormat || (_cleanFormatDisk && target.DiskIndex.HasValue),
+            InitialUserPrivilege: _initialUserPrivilege,
+            DisableSystemInteractiveLogin: true);
 
         _lastResult = _installer.Install(request);
         _logScrollOffset = 0;
@@ -657,12 +668,15 @@ public sealed class InstallerClient : IWindowClient {
                 _controls.Add(new UiControl(new UiRect(fieldX, y, fieldW, fieldH), ControlKind.FocusPassInput, 1, Enabled: _createConfig));
                 y += stepY + Scale(8, scale);
 
-                int toggleW = Math.Max(180, Math.Min(Scale(340, scale), _clientBounds.Width - pad * 2));
-                int toggleH = Scale(28, scale);
+                int toggleW = Math.Max(180, Math.Min(Scale(380, scale), _clientBounds.Width - pad * 2));
+                int toggleH = Scale(26, scale);
+                int toggleStep = Scale(30, scale);
+                _controls.Add(new UiControl(new UiRect(_clientBounds.X + pad, y, toggleW, toggleH), ControlKind.ToggleUserRole, 3, Enabled: _createConfig));
+                y += toggleStep;
                 _controls.Add(new UiControl(new UiRect(_clientBounds.X + pad, y, toggleW, toggleH), ControlKind.ToggleCopyAssets, 0));
-                y += Scale(34, scale);
+                y += toggleStep;
                 _controls.Add(new UiControl(new UiRect(_clientBounds.X + pad, y, toggleW, toggleH), ControlKind.ToggleCreateConfig, 1));
-                y += Scale(34, scale);
+                y += toggleStep;
                 _controls.Add(new UiControl(new UiRect(_clientBounds.X + pad, y, toggleW, toggleH), ControlKind.ToggleTimeFormat, 2));
                 break;
             }
@@ -900,7 +914,7 @@ public sealed class InstallerClient : IWindowClient {
             UiControl control = _controls[index];
             switch (control.Kind) {
                 case ControlKind.FocusUserInput:
-                    compositor.DrawText("Admin Username (optional):", contentRect.X + pad, control.Rect.Y + Scale(6, scale), bodyFont, _createConfig ? TextPrimaryArgb : TextMutedArgb);
+                    compositor.DrawText("Primary Username (optional):", contentRect.X + pad, control.Rect.Y + Scale(6, scale), bodyFont, _createConfig ? TextPrimaryArgb : TextMutedArgb);
                     DrawTextBox(compositor, control.Rect, _adminUsername, bodyFont, focused: _createConfig && _focusedField == 0, mask: false);
                     break;
 
@@ -908,6 +922,14 @@ public sealed class InstallerClient : IWindowClient {
                     compositor.DrawText("Password (optional):", contentRect.X + pad, control.Rect.Y + Scale(6, scale), bodyFont, _createConfig ? TextPrimaryArgb : TextMutedArgb);
                     DrawTextBox(compositor, control.Rect, _adminPassword, bodyFont, focused: _createConfig && _focusedField == 1, mask: true);
                     break;
+
+                case ControlKind.ToggleUserRole: {
+                    string roleLabel = _initialUserPrivilege == PrivilegeLevel.Admin
+                        ? "Account Role: Administrator (Click for Standard)"
+                        : "Account Role: Standard [Recommended]";
+                    DrawButton(compositor, control.Rect, roleLabel, bodyFont, isPrimary: false, _hoveredControlIndex == index, control.Enabled);
+                    break;
+                }
 
                 case ControlKind.ToggleCopyAssets:
                     DrawCheckBox(compositor, control.Rect, bodyFont, _copyAssets, "Deploy embedded backup assets (fonts & wallpapers)", _hoveredControlIndex == index);
@@ -934,7 +956,9 @@ public sealed class InstallerClient : IWindowClient {
             : target.Kind == InstallTargetKind.ExistingVolume
                 ? $"Target: {target.DriveLetter}:\\ (Overwrite={(_overwriteExisting ? "Yes" : "No")})"
                 : $"Target: Format Disk #{target.DiskIndex} ({target.DeviceName})";
-        string tzDesc = $"Timezone: {_timeService.CurrentTimeZoneId}  |  Built-in SYSTEM account always included";
+        string tzDesc = string.IsNullOrWhiteSpace(_adminUsername)
+            ? $"Timezone: {_timeService.CurrentTimeZoneId}  |  SYSTEM stays interactive for login"
+            : $"Timezone: {_timeService.CurrentTimeZoneId}  |  SYSTEM becomes recovery/UAC-only";
         compositor.DrawText(ClipText(compositor, targetDesc, bodyFont, maxW - 16), summaryBox.X + Scale(8, scale), summaryBox.Y + Scale(6, scale), bodyFont, TextPrimaryArgb);
         compositor.DrawText(ClipText(compositor, tzDesc, bodyFont, maxW - 16), summaryBox.X + Scale(8, scale), summaryBox.Y + Scale(23, scale), bodyFont, TextSecondaryArgb);
     }
@@ -951,7 +975,11 @@ public sealed class InstallerClient : IWindowClient {
         compositor.FillRect(banner, ok ? SuccessFillArgb : ErrorFillArgb);
         compositor.DrawRectOutline(banner, ok ? SuccessBorderArgb : ErrorBorderArgb, 1);
 
-        string title = ok ? "Installation Completed" : "Installation Failed";
+        string title = ok
+            ? "Installation Completed"
+            : result?.IsVolumePopulated == true
+                ? "Installation Failed (Not Bootable)"
+                : "Installation Failed";
         string summary = result?.Summary ?? _statusMessage;
         compositor.DrawText(title, banner.X + Scale(10, scale), banner.Y + Scale(7, scale), headFont, TextPrimaryArgb);
         compositor.DrawText(ClipText(compositor, summary, bodyFont, Math.Max(60, banner.Width - Scale(20, scale))), banner.X + Scale(10, scale), banner.Y + Scale(29, scale), bodyFont, TextPrimaryArgb);

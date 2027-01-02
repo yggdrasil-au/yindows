@@ -36,6 +36,7 @@ public sealed class PreOsShell : IPreOsHost {
     private readonly BootMenuController? _bootMenu;
     private readonly IDiskManagementService? _diskManagement;
     private readonly IProcessManager? _processManager;
+    private readonly INetworkService? _networkService;
 
     private bool _isActive;
     private bool _isDiskManagerMode;
@@ -59,7 +60,8 @@ public sealed class PreOsShell : IPreOsHost {
         IOsInstallerService? installerService = null,
         BootMenuController? bootMenu = null,
         IDiskManagementService? diskManagement = null,
-        IProcessManager? processManager = null
+        IProcessManager? processManager = null,
+        INetworkService? networkService = null
     ) {
         _log = log;
         _timeService = timeService;
@@ -75,6 +77,7 @@ public sealed class PreOsShell : IPreOsHost {
         _bootMenu = bootMenu;
         _diskManagement = diskManagement;
         _processManager = processManager;
+        _networkService = networkService;
     }
 
     /* :: :: Constructors :: END :: */
@@ -325,6 +328,10 @@ public sealed class PreOsShell : IPreOsHost {
                 ExecutePsCommand();
                 break;
 
+            case "net":
+                ExecuteNetCommand(arguments);
+                break;
+
             case "klog":
                 ExecuteKernelLogCommand(arguments);
                 break;
@@ -386,6 +393,7 @@ public sealed class PreOsShell : IPreOsHost {
         ShellOutput.WriteLine("  inspect <path>                              Inspect executable binary header");
         ShellOutput.WriteLine("  run <path> [args...]                        Execute sandboxed console binary (.wasm)");
         ShellOutput.WriteLine("  ps                                          List external processes");
+        ShellOutput.WriteLine("  net [status | dhcp | ping <host>]           Inspect or test network");
         ShellOutput.WriteLine("  klog [count]                                Show recent kernel log entries");
         ShellOutput.WriteLine("  bootinfo                                    Show Live vs Installed boot mode status");
         ShellOutput.WriteLine("  boot [cli|gui|list|drives|switch <id>|default <id|auto>]  Inspect/switch boot targets");
@@ -894,6 +902,45 @@ public sealed class PreOsShell : IPreOsHost {
         for (int i = 0; i < procs.Count; i++) {
             ProcessInfo p = procs[i];
             ShellOutput.WriteLine($"{p.Pid,-6} {p.Kind,-8} {p.State,-11} {p.ExitCode,-5} {p.LinearMemoryBytes / 1024,-9} {p.InstructionsExecuted,-9} {p.Name}");
+        }
+    }
+
+    private void ExecuteNetCommand(string arguments) {
+        if (_networkService is null) {
+            ShellOutput.WriteLine("Network service is unavailable.");
+            return;
+        }
+        string[] parts = SplitArgs(arguments);
+        string sub = parts.Length > 0 ? parts[0].ToLowerInvariant() : "status";
+        switch (sub) {
+            case "status": {
+                NetworkStatusSummary s = _networkService.GetStatus();
+                string dns = s.DnsServers.Length > 0 ? string.Join(", ", s.DnsServers) : "-";
+                ShellOutput.WriteLine($"State  : {s.State} (Stack={s.IsStackAvailable}, Adapters={s.AdapterCount})");
+                ShellOutput.WriteLine($"Adapter: {(string.IsNullOrEmpty(s.PrimaryAdapterName) ? "-" : s.PrimaryAdapterName)} ({s.MacAddress})");
+                ShellOutput.WriteLine($"Mode   : {s.Mode}  IP={s.IpAddress}  Mask={s.SubnetMask}  GW={s.DefaultGateway}");
+                ShellOutput.WriteLine($"DNS    : {dns}  Host={s.HostName}");
+                if (!string.IsNullOrEmpty(s.LastMessage)) {
+                    ShellOutput.WriteLine($"Detail : {s.LastMessage}");
+                }
+                break;
+            }
+            case "dhcp": {
+                bool ok = _networkService.RenewDhcp(out string msg);
+                ShellOutput.WriteLine(ok ? $"DHCP OK: {msg}" : $"DHCP FAILED: {msg}");
+                break;
+            }
+            case "ping": {
+                string target = parts.Length > 1 ? parts[1] : "10.0.2.2";
+                NetworkPingReply reply = _networkService.PingOnce(target, sequence: 1, timeoutMs: 2000);
+                ShellOutput.WriteLine(reply.Succeeded
+                    ? $"Reply from {reply.ResolvedIp}: time={reply.RoundTripMs}ms"
+                    : $"Ping {target} failed: {reply.Message}");
+                break;
+            }
+            default:
+                ShellOutput.WriteLine("Usage: os net [status | dhcp | ping <host>]");
+                break;
         }
     }
 

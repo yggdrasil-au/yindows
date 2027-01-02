@@ -18,6 +18,9 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
     private readonly IUserVaultService? _vault;
     private readonly IClipboardService? _clipboard;
     private readonly IContextMenuService? _contextMenu;
+    private readonly INetworkService? _network;
+    private SettingsPage? _pendingInitialPage;
+    private SettingsClient? _activeClient;
 
     public SettingsAppDescriptor(
         IDisplayModeController displayMode,
@@ -29,7 +32,8 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
         IKernelLog? log = null,
         IUserVaultService? vault = null,
         IClipboardService? clipboard = null,
-        IContextMenuService? contextMenu = null
+        IContextMenuService? contextMenu = null,
+        INetworkService? network = null
     ) {
         _displayMode = displayMode ?? throw new ArgumentNullException(nameof(displayMode));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -41,6 +45,7 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
         _vault = vault;
         _clipboard = clipboard;
         _contextMenu = contextMenu;
+        _network = network;
     }
 
     public string AppId => "yggdrasil.settings";
@@ -52,8 +57,17 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
     public int MinWidth => 680;
     public int MinHeight => 460;
 
+    public void RequestInitialPage(SettingsPage page) {
+        if (_activeClient is { IsOpen: true } openClient) {
+            openClient.SelectPage(page);
+            _pendingInitialPage = null;
+            return;
+        }
+        _pendingInitialPage = page;
+    }
+
     public IWindowClient CreateClient() {
-        return new SettingsClient(
+        SettingsClient client = new(
             _displayMode,
             _registry,
             _assets,
@@ -63,7 +77,14 @@ public sealed class SettingsAppDescriptor : IAppDescriptor {
             _log,
             _vault,
             _clipboard,
-            _contextMenu
+            _contextMenu,
+            _network
         );
+        if (_pendingInitialPage.HasValue) {
+            client.SelectPage(_pendingInitialPage.Value);
+            _pendingInitialPage = null;
+        }
+        _activeClient = client;
+        return client;
     }
 }

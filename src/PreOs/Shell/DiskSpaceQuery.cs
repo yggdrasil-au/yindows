@@ -86,12 +86,19 @@ public static class DiskSpaceQuery {
         for (int index = 0; index < volumes.Count; index++) {
             VolumeRequest volume = volumes[index];
             string driveRoot = volume.Letter + ":\\";
-            if (_volumes.TryGetCachedDriveSpace(driveRoot, out ulong totalBytes, out ulong freeBytes, out _)) {
-                ulong usedBytes = totalBytes >= freeBytes ? totalBytes - freeBytes : 0;
-                double usedPercent = totalBytes > 0 ? (double)usedBytes * 100.0 / totalBytes : 0;
-                lines.Add($"{volume.Letter}: total {YVolumeManager.FormatSize(totalBytes)}, "
-                    + $"used {YVolumeManager.FormatSize(usedBytes)}, free {YVolumeManager.FormatSize(freeBytes)} "
+            DriveSpaceInfo space = _volumes.GetDriveSpaceInfo(driveRoot);
+            if (space.State == DriveSpaceState.Known) {
+                ulong usedBytes = space.TotalBytes >= space.FreeBytes ? space.TotalBytes - space.FreeBytes : 0;
+                double usedPercent = space.TotalBytes > 0 ? (double)usedBytes * 100.0 / space.TotalBytes : 0;
+                lines.Add($"{volume.Letter}: total {YVolumeManager.FormatSize(space.TotalBytes)}, "
+                    + $"used {YVolumeManager.FormatSize(usedBytes)}, free {YVolumeManager.FormatSize(space.FreeBytes)} "
                     + $"({usedPercent:0.0}% used)");
+            } else if (space.State == DriveSpaceState.Failed) {
+                string totalLabel = space.TotalBytes > 0 ? $"total {YVolumeManager.FormatSize(space.TotalBytes)}, " : string.Empty;
+                lines.Add($"{volume.Letter}: free-space scan failed ({totalLabel}free space unavailable).");
+                _log?.Warning("DiskSpaceQuery", $"Space scan failed for {volume.Letter}: ({volume.MountPoint}).");
+            } else if (space.State == DriveSpaceState.Scanning) {
+                lines.Add($"{volume.Letter}: free-space scan still in progress.");
             } else {
                 lines.Add($"{volume.Letter}: could not read filesystem statistics at {volume.MountPoint}.");
                 _log?.Warning("DiskSpaceQuery", $"Space cache unavailable for {volume.Letter}: ({volume.MountPoint}).");

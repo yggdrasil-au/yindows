@@ -25,7 +25,8 @@ public sealed record ExplorerEntry(
     ulong TotalBytes,
     ulong FreeBytes,
     bool IsReadOnly,
-    bool IsScanningSpace = false
+    bool IsScanningSpace = false,
+    DriveSpaceState SpaceState = DriveSpaceState.Unknown
 );
 
 public sealed class FileExplorerClient : IWindowClient {
@@ -798,10 +799,12 @@ public sealed class FileExplorerClient : IWindowClient {
             for (int index = 0; index < _sidebarDrives.Count; index++) {
                 string root = _sidebarDrives[index];
                 bool readOnly = _volumes.IsDriveReadOnly(root);
-                bool hasCached = _volumes.TryGetCachedDriveSpace(root, out ulong totalBytes, out ulong freeBytes, out bool isScanning);
-                if (!hasCached && !isScanning) {
-                    _volumes.TryGetDriveSpace(root, out totalBytes, out freeBytes);
+                DriveSpaceInfo spaceInfo = _volumes.GetDriveSpaceInfo(root);
+                if (spaceInfo.State == DriveSpaceState.Unknown) {
+                    _volumes.TryGetDriveSpace(root, out _, out _);
+                    spaceInfo = _volumes.GetDriveSpaceInfo(root);
                 }
+                bool isScanning = spaceInfo.State == DriveSpaceState.Scanning;
                 if (isScanning) {
                     _hasPendingDriveSpaceScan = true;
                 }
@@ -810,11 +813,12 @@ public sealed class FileExplorerClient : IWindowClient {
                     IsDirectory: true,
                     Name: readOnly ? $"{root} (Read-Only)" : root,
                     FullPath: root,
-                    SizeBytes: (long)totalBytes,
-                    TotalBytes: totalBytes,
-                    FreeBytes: freeBytes,
+                    SizeBytes: (long)spaceInfo.TotalBytes,
+                    TotalBytes: spaceInfo.TotalBytes,
+                    FreeBytes: spaceInfo.State == DriveSpaceState.Known ? spaceInfo.FreeBytes : 0UL,
                     IsReadOnly: readOnly,
-                    IsScanningSpace: isScanning
+                    IsScanningSpace: isScanning,
+                    SpaceState: spaceInfo.State
                 ));
             }
             _statusText = _hasPendingDriveSpaceScan
@@ -896,21 +900,22 @@ public sealed class FileExplorerClient : IWindowClient {
                 continue;
             }
 
-            bool hasCached = _volumes.TryGetCachedDriveSpace(entry.FullPath, out ulong totalBytes, out ulong freeBytes, out bool isScanning);
-            if (!hasCached && !isScanning) {
-                isScanning = false;
-            }
+            DriveSpaceInfo spaceInfo = _volumes.GetDriveSpaceInfo(entry.FullPath);
+            bool isScanning = spaceInfo.State == DriveSpaceState.Scanning;
+            ulong totalBytes = spaceInfo.TotalBytes;
+            ulong freeBytes = spaceInfo.State == DriveSpaceState.Known ? spaceInfo.FreeBytes : 0UL;
 
             if (isScanning) {
                 anyScanning = true;
             }
 
-            if (entry.TotalBytes != totalBytes || entry.FreeBytes != freeBytes || entry.IsScanningSpace != isScanning) {
+            if (entry.TotalBytes != totalBytes || entry.FreeBytes != freeBytes || entry.IsScanningSpace != isScanning || entry.SpaceState != spaceInfo.State) {
                 _items[index] = entry with {
                     SizeBytes = (long)totalBytes,
                     TotalBytes = totalBytes,
                     FreeBytes = freeBytes,
                     IsScanningSpace = isScanning,
+                    SpaceState = spaceInfo.State,
                 };
                 changed = true;
             }
@@ -1339,12 +1344,17 @@ public sealed class FileExplorerClient : IWindowClient {
             UiRect trackRect = new(textX, barY, textW, barH);
             compositor.FillRect(trackRect, ProgressTrackArgb);
 
-            if (entry.IsScanningSpace) {
+            if (entry.IsScanningSpace || entry.SpaceState == DriveSpaceState.Scanning) {
                 string scanLabel = entry.TotalBytes > 0
                     ? $"Scanning space ({FormatBytes((long)entry.TotalBytes)} total)..."
                     : "Scanning capacity...";
                 compositor.DrawText(ClipText(compositor, scanLabel, subFont, textW), textX, barY + barH + compositor.Scale(4), subFont, TextSecondaryArgb);
-            } else if (entry.TotalBytes > 0) {
+            } else if (entry.SpaceState == DriveSpaceState.Failed) {
+                string failLabel = entry.TotalBytes > 0
+                    ? $"Free space unavailable ({FormatBytes((long)entry.TotalBytes)} total)"
+                    : "Free space unavailable (scan failed)";
+                compositor.DrawText(ClipText(compositor, failLabel, subFont, textW), textX, barY + barH + compositor.Scale(4), subFont, WarningBarArgb);
+            } else if (entry.SpaceState == DriveSpaceState.Known && entry.TotalBytes > 0) {
                 ulong usedBytes = entry.TotalBytes >= entry.FreeBytes ? entry.TotalBytes - entry.FreeBytes : 0;
                 int pct = (int)Math.Clamp((usedBytes * 100UL) / entry.TotalBytes, 0UL, 100UL);
                 int fillW = (int)((long)trackRect.Width * pct / 100L);

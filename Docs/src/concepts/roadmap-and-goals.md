@@ -22,6 +22,12 @@ YggdrasilOS builds upward from a strict acyclic 5-layer architecture, crash-safe
    - **Wave 6 — Native Ring-3 x64 Win32 PE32+, Shared-Surface IPC & ACLs** *(Planned)*: Ring-3 TEB/PEB (`IA32_GS_BASE`/`SWAPGS`), user-mode IAT stub thunks/shim DLLs, shared-memory GUI window surfaces, non-interactive `SYSTEM` enforcement, and per-object VFS/Registry ACLs. See [Privilege Isolation and Syscall Boundaries](./privilege-isolation-and-syscalls.md) and [Phase 3 Milestone Tracker](../active/phase-3-tracker.md).
 5. **Phase 4 — Native `.yapp` Packages, Out-of-Process UI & ARM64 EL0/EL1 Parity (Planned)**: Native Yggdrasil Ring-3 application installation with declarative manifests (`C:\Yindows\Packages\`), dependency-checked uninstallation, migrating `src/Apps/*` and UI screens out of Ring 0 over IPC handles, dynamic `.so`/`.dll` loading, ARM64 `EL0`/`EL1` parity (`SVC #0`, `TTBR0_EL0`), and expanded foreign-OS compatibility prefixes (`C:\Yindows\Compat\`).
 
+### Cross-Phase Planned Expansions (Docs Only)
+
+- **[Filesystems Support Roadmap](./filesystems-roadmap.md)**: Cosmos `3.0.111` native filesystem inventory (`FAT32`, `ISO9660` active; `ext2`, `tmpfs` unused) plus phased plans for `exFAT`, `NTFS`, `ReFS`, `ext4`, `F2FS`, `XFS`, and `Btrfs`.
+- **[Archive, Text, and Disc Image Format Plans](./archive-and-disc-image-formats.md)**: Pure-managed `.txt` encoding/BOM handling, `.zip` archive browsing/extraction/creation, and `.iso` game/platform/version identification (`XGD1`–`XGD3`, `XISO`, `PS2`, `PS3`, `STANDARD_ISO9660`) referencing `EngineNet`.
+- **[Basic Notepad App Plan (Notepad++ Style)](./notepad-app-plan.md)**: Multi-tab plain-text editor (`src/Apps/Notepad/`) with line numbers, Find/Replace, encoding/line-ending status bar, and optional lightweight syntax tinting.
+
 ## Guiding Constraints
 
 - **Dual-backend hardware discipline**: Pure-managed software sandboxes execute external binaries safely inside Ring 0 without faking hardware page tables; Ring-3 MMU, `SYSCALL`/`SYSRET`, and ACL contracts activate only alongside real hardware privilege primitives.

@@ -578,14 +578,15 @@ public sealed class Phase2WindowAndSettingsTests {
             client.SelectPage(page);
             client.Render(compositor, minClientBounds, true);
             IReadOnlyList<UiRect> rects = client.GetButtonBoundsSnapshot();
-            Assert.True(rects.Count >= 4);
+            int navCount = Enum.GetValues<SettingsPage>().Length;
+            Assert.True(rects.Count >= navCount);
 
-            // First 4 buttons are sidebar navigation buttons; remaining buttons belong to the active content pane.
-            for (int i = 0; i < 4; i++) {
+            // First navCount buttons are sidebar navigation buttons; remaining buttons belong to the active content pane.
+            for (int i = 0; i < navCount; i++) {
                 Assert.True(rects[i].X >= minClientBounds.X, $"Nav button {i} overflowed left on {page}.");
                 Assert.True(rects[i].Right <= sidebarRight, $"Nav button {i} overflowed right into content on {page}.");
             }
-            for (int i = 4; i < rects.Count; i++) {
+            for (int i = navCount; i < rects.Count; i++) {
                 Assert.True(rects[i].X >= sidebarRight, $"Content button {i} ({page}) overflowed into sidebar: {rects[i].X} < {sidebarRight}");
                 Assert.True(rects[i].Right <= minClientBounds.Right, $"Content button {i} ({page}) overflowed right edge.");
                 Assert.True(rects[i].Bottom <= statusBannerTop, $"Content button {i} ({page}) overlapped status banner: {rects[i].Bottom} > {statusBannerTop}");

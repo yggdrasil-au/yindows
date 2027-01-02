@@ -80,6 +80,7 @@ public sealed class SystemMonitorClient : IWindowClient {
     private readonly IWindowManager _windowManager;
     private readonly IBootEnvironmentService? _bootEnvironment;
     private readonly IProcessManager? _processManager;
+    private readonly INetworkService? _network;
     private readonly List<UiActionButton> _buttons = new();
 
     private IWindowHost? _host;
@@ -117,7 +118,8 @@ public sealed class SystemMonitorClient : IWindowClient {
         IRegistryService registry,
         IWindowManager windowManager,
         IBootEnvironmentService? bootEnvironment = null,
-        IProcessManager? processManager = null
+        IProcessManager? processManager = null,
+        INetworkService? network = null
     ) {
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
         _log = log ?? throw new ArgumentNullException(nameof(log));
@@ -128,6 +130,7 @@ public sealed class SystemMonitorClient : IWindowClient {
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _bootEnvironment = bootEnvironment;
         _processManager = processManager;
+        _network = network;
     }
 
     /* :: :: Constructor :: END :: */
@@ -431,6 +434,7 @@ public sealed class SystemMonitorClient : IWindowClient {
             ? $"Boot: {bootInfo.Mode} ({(bootInfo.IsLiveBootMedia ? $"Live ISO, {bootInfo.EmbeddedAssetCount} backups" : "Installed")})"
             : $"Session State: {_sessionManager.State}";
 
+        string networkTag = FormatNetworkOverviewSummary();
         string[] cards = {
             "Session & Kernel",
             $"Session Uptime: {(int)uptime.TotalHours:00}:{uptime.Minutes:00}:{uptime.Seconds:00}   |   UTC: {utcNow:yyyy-MM-dd HH:mm:ss}",
@@ -438,8 +442,8 @@ public sealed class SystemMonitorClient : IWindowClient {
             "Display & Compositor",
             $"Mode: {display.Width}x{display.Height} ({display.ColorFormat})   |   Scale: {compositor.ScalePercent}%   |   Refresh: {(display.RefreshRateHz > 0 ? $"{display.RefreshRateHz} Hz" : "Auto")}",
             edidLine,
-            "Windows, Storage & Configuration",
-            $"Open Windows: {windows.Count} (Focused Id: {(_windowManager.FocusedWindowId?.ToString(CultureInfo.InvariantCulture) ?? "None")})   |   Mounted Drives: {drives.Count}",
+            "Windows, Storage & Network",
+            $"Open Windows: {windows.Count} (Focused Id: {(_windowManager.FocusedWindowId?.ToString(CultureInfo.InvariantCulture) ?? "None")})   |   Drives: {drives.Count}   |   {networkTag}",
             $"OsRegistry: {regEntries.Count} keys (seq={_registry.Sequence}, {(_registry.IsVolatileFallback ? "Volatile" : "A/B Persisted")})   |   Kernel Log: {logs.Count}/512",
         };
 
@@ -466,6 +470,20 @@ public sealed class SystemMonitorClient : IWindowClient {
             ty += lineH;
             compositor.DrawText(ClipText(compositor, cards[c * 3 + 2], bodyFont, textMaxW), cardRect.X + cardPad, ty, bodyFont, TextSecondaryArgb);
         }
+    }
+
+    private string FormatNetworkOverviewSummary() {
+        if (_network is null) {
+            return "Network: N/A";
+        }
+        NetworkStatusSummary status = _network.GetStatus();
+        return status.State switch {
+            NetworkConnectionState.Connected when !string.IsNullOrWhiteSpace(status.IpAddress) => $"Network: Connected ({status.IpAddress})",
+            NetworkConnectionState.Connected => "Network: Connected",
+            NetworkConnectionState.Configuring => "Network: Configuring",
+            NetworkConnectionState.Disconnected => "Network: Disconnected",
+            _ => "Network: No Adapter",
+        };
     }
 
     private void RenderWindowsTab(ICompositor compositor, UiRect contentRect) {
@@ -546,9 +564,10 @@ public sealed class SystemMonitorClient : IWindowClient {
 
             string root = roots[i];
             bool ro = _volumes.IsDriveReadOnly(root);
-            bool hasSpace = _volumes.TryGetCachedDriveSpace(root, out ulong totalBytes, out ulong freeBytes, out bool isScanning);
-            if (!hasSpace && !isScanning) {
-                _volumes.TryGetDriveSpace(root, out totalBytes, out freeBytes);
+            DriveSpaceInfo space = _volumes.GetDriveSpaceInfo(root);
+            if (space.State == DriveSpaceState.Unknown) {
+                _volumes.TryGetDriveSpace(root, out _, out _);
+                space = _volumes.GetDriveSpaceInfo(root);
             }
 
             UiRect card = new(contentRect.X + pad, cy, cardW, cardH);
@@ -565,16 +584,20 @@ public sealed class SystemMonitorClient : IWindowClient {
             compositor.FillRect(track, TrackArgb);
 
             string detail;
-            if (isScanning) {
+            if (space.State == DriveSpaceState.Scanning) {
                 detail = "Scanning volume capacity...";
-            } else if (totalBytes > 0) {
-                ulong usedBytes = totalBytes >= freeBytes ? totalBytes - freeBytes : 0;
-                int pct = (int)Math.Clamp((usedBytes * 100UL) / totalBytes, 0UL, 100UL);
+            } else if (space.State == DriveSpaceState.Failed) {
+                detail = space.TotalBytes > 0
+                    ? $"Free space unavailable (scan failed) / {FormatBytes((long)space.TotalBytes)} total"
+                    : "Free space unavailable (scan failed)";
+            } else if (space.State == DriveSpaceState.Known && space.TotalBytes > 0) {
+                ulong usedBytes = space.TotalBytes >= space.FreeBytes ? space.TotalBytes - space.FreeBytes : 0;
+                int pct = (int)Math.Clamp((usedBytes * 100UL) / space.TotalBytes, 0UL, 100UL);
                 int fillW = (int)((long)track.Width * pct / 100L);
                 if (fillW > 0) {
                     compositor.FillRect(new UiRect(track.X, track.Y, fillW, track.Height), pct >= 85 ? LevelWarningArgb : AccentArgb);
                 }
-                detail = $"{FormatBytes((long)usedBytes)} used / {FormatBytes((long)freeBytes)} free / {FormatBytes((long)totalBytes)} total ({pct}%)";
+                detail = $"{FormatBytes((long)usedBytes)} used / {FormatBytes((long)space.FreeBytes)} free / {FormatBytes((long)space.TotalBytes)} total ({pct}%)";
             } else {
                 detail = "Mounted filesystem volume";
             }

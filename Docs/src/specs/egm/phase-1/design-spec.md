@@ -30,7 +30,7 @@ Four structural problems in the current codebase block YggdrasilOS from scaling 
 *   **G5 — Host Win10 Asset Provisioning & Shared Software Compositor**: Store host-extracted Windows 10 assets under `C:\Windows\...` (`Fonts\segoeui.ttf`, `Web\Wallpaper\Windows\img0.png`, `Web\Screen\img100.png`, `Cursors\aero_arrow.png`, `System32\start_logo.png`) via a zero-admin host staging tool generating a secondary FAT seed disk (`Build\assets.seed.img`) that YggdrasilOS auto-copies into `C:\Windows\` when missing, while shipping unconditional embedded fallbacks so clean/offline builds always boot. Render all graphical screens through one shared off-screen compositor backbuffer (`new Canvas(w, h)`) with dirty-region updates, frame pacing, bounds-clamped cursor, and unified render/hit-test geometry.
 *   **G6 — Separate Minimal Windows 10 Visual Components**: Implement `LockScreen`, `LoginScreen`, and `Desktop` as independent `IUiScreen` modules with zero direct references to each other. `LockScreen` shows wallpaper/solid color and large time/date and dismisses to `LoginScreen`; `LoginScreen` authenticates persisted accounts (defaulting to `SYSTEM`) and offers recovery/power actions; `Desktop` renders wallpaper or solid color, taskbar, Start button (opening a minimal Start panel with `Lock`, `Sign Out`, `Return to PreOs`, `Shutdown`, and a static placeholder apps area), and a local-time/date system tray.
 *   **G7 — Honest Phase 1 Execution-Layer Placeholders**: Implement bounds-safe binary format detection (PE32, PE32+, ELF32, ELF64, and a Yggdrasil native manifest placeholder) and pluggable `IOsPersonality` / `IExecutableDispatcher` contracts returning explicit structured Phase 1 stub results (without executing foreign code), verifiable via `PreOs` `os inspect <path>` and host unit tests.
-*   **G8 — Complete 5-Part `mdBook` `Docs/` Site**: Populate `Docs/` (`current/`, `active/`, `architecture/` + ADRs, `concepts/`, `specs/egm/`) with mandatory status banners, single-source-of-truth `{{#include ../../Style.md}}` linking, and full conceptual architecture chapters for the future native installer (manifest ownership and dependency-protected uninstall) and sandboxed foreign-OS compatibility environments (`C:\Yindows\Compat\...`).
+*   **G8 — Complete 5-Part `mdBook` `Docs/` Site**: Populate `Docs/` (`current/`, `active/`, `architecture/` + ADRs, `concepts/`, `specs/egm/`) with mandatory status banners, single-source-of-truth `\{{#include ../../../Style.md}}` linking, and full conceptual architecture chapters for the future native installer (manifest ownership and dependency-protected uninstall) and sandboxed foreign-OS compatibility environments (`C:\Yindows\Compat\...`).
 
 ## Non-Goals
 
@@ -292,7 +292,7 @@ All documentation lives under `Docs/` (`Docs/book.toml` with `build-dir = "../Bu
 2.  **`active/`**: Phase 1 milestone tracker (`M0`–`M7`) and asset-staging workflow.
 3.  **`architecture/`**: Layer DAG & rules, boot/session state machine, `C:\Windows\` vs `C:\Yindows\` disk layout, `OsRegistry`/accounts schemas, shared compositor & isolated screen contracts, execution-layer boundaries, and ADRs.
 4.  **`concepts/`** *(explicit `Status: Concept / Not Implemented` banner on every chapter)*: Long-term roadmap, native installer with immutable declarative manifests + in-RAM dependency graph (blocking uninstall only for declared dependencies), sandboxed foreign-OS compatibility environments under `C:\Yindows\Compat\` (leftover cleanup strictly bounded to sandbox-owned files), and future Ring-3/VFS-overlay prerequisites.
-5.  **`specs/`**: Coding standards (`{{#include ../../Style.md}}` single source of truth), doc anti-drift policy, and EGM specifications (`specs/egm/phase-1/`).
+5.  **`specs/`**: Coding standards (`\{{#include ../../../Style.md}}` single source of truth), doc anti-drift policy, and EGM specifications (`specs/egm/phase-1/`).
 
 ## Alternatives Considered
 
@@ -576,7 +576,7 @@ Work is sequenced into eight verifiable milestones (`M0`–`M7`). Every file cre
 55. **`Docs/src/concepts/{roadmap-and-goals,native-installer-and-ownership,foreign-os-compatibility-sandboxes,privilege-isolation-and-syscalls,ideas-backlog}.md`** (Create)
     *   **Scope**: Exploratory future designs carrying explicit `Status: Concept / Not Implemented` banners (immutable native package manifests + in-RAM reverse-dependency graph; `C:\Yindows\Compat\` sandboxed foreign-OS prefixes with sandbox-only leftover cleanup; Ring-3 prerequisites).
 56. **`Docs/src/specs/{doc-lifecycle-and-drift-policy,coding-standards}.md`** (Create) and **`Docs/src/specs/egm/README.md`** (Modify)
-    *   **Scope**: Governance rules, `{{#include ../../Style.md}}` single-source coding standard, and EGM specification index updated with this finalized design document.
+    *   **Scope**: Governance rules, `\{{#include ../../../Style.md}}` single-source coding standard, and EGM specification index updated with this finalized design document.
 57. **`README.md`** (Modify)
     *   **Scope**: Repository entrypoint.
     *   **Changes**: Link to `Docs/src/SUMMARY.md`, document `tools/StageAssets.ps1`, and fix the stale `yindows` top-level shell command reference.

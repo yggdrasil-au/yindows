@@ -2,9 +2,11 @@
 using System;
 using System.Collections.Generic;
 using Xunit;
+using yggdrasilKernel.Contracts.Boot;
 using yggdrasilKernel.Contracts.Kernel;
 using yggdrasilKernel.Contracts.OS;
 using yggdrasilKernel.Contracts.UI;
+using yggdrasilKernel.Kernel.Storage;
 using yggdrasilKernel.UI.BootSplash;
 
 namespace Yggdrasil.Core.Tests;
@@ -110,6 +112,58 @@ public sealed class BootSplashAndDriveSpaceTests {
         splash.Render(fallbackComp);
         Assert.Equal(0, fallbackComp.SpinnerGlyphCalls);
         Assert.Equal(5, fallbackComp.FillCircleCalls);
+    }
+
+    [Fact]
+    public void VolumeSpaceCoordinator_DistinguishesFailedFromFull_AndDiscardsStaleRemountScans() {
+        ulong? activeKey = 0xAAUL;
+        int cancelledCount = 0;
+        VolumeSpaceCoordinator coord = new(_ => cancelledCount++);
+
+        // Unknown initially.
+        Assert.Equal(DriveSpaceState.Unknown, coord.GetInfo("C").State);
+        Assert.False(coord.TryGetCachedSpace("C", out _, out _, out _));
+
+        // Genuinely full disk: State == Known, FreeBytes == 0, TryGetCachedSpace == true.
+        coord.SetKnown("C", 0xAAUL, totalBytes: 1024UL, freeBytes: 0UL);
+        Assert.Equal(DriveSpaceState.Known, coord.GetInfo("C").State);
+        Assert.True(coord.TryGetCachedSpace("C", out ulong fullTotal, out ulong fullFree, out bool fullScan));
+        Assert.Equal(1024UL, fullTotal);
+        Assert.Equal(0UL, fullFree);
+        Assert.False(fullScan);
+
+        // Failed scan retains total bytes for diagnostics but NEVER reports cached success as 100% full.
+        long gen1 = coord.BeginScan("C", 0xAAUL, totalBytes: 2048UL);
+        Assert.Equal(DriveSpaceState.Scanning, coord.GetInfo("C").State);
+        Assert.True(coord.CompleteScan("C", 0xAAUL, gen1, totalBytes: 2048UL, freeBytes: 0UL, succeeded: false, _ => activeKey));
+        DriveSpaceInfo failed = coord.GetInfo("C");
+        Assert.Equal(DriveSpaceState.Failed, failed.State);
+        Assert.Equal(2048UL, failed.TotalBytes);
+        Assert.False(coord.TryGetCachedSpace("C", out _, out _, out _));
+
+        // Remount under same letter cancels & discards stale scan before completion.
+        long gen2 = coord.BeginScan("C", 0xAAUL, totalBytes: 4096UL);
+        coord.Invalidate("C");
+        Assert.Equal(1, cancelledCount);
+        activeKey = 0xBBUL;
+        Assert.False(coord.IsScanCurrent("C", 0xAAUL, gen2, _ => activeKey));
+        Assert.False(coord.CompleteScan("C", 0xAAUL, gen2, totalBytes: 4096UL, freeBytes: 2048UL, succeeded: true, _ => activeKey));
+        Assert.Equal(DriveSpaceState.Unknown, coord.GetInfo("C").State);
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(80)]
+    [InlineData(40)]
+    public void BootMenuFormatting_FitsSingleRow_AndOverwritesLongerSeconds(int cols) {
+        string ten = BootMenuFormatting.FormatCountdownLine("Yggdrasil OS (Live CD - Try or Install)", 10, cols);
+        string nine = BootMenuFormatting.FormatCountdownLine("Yggdrasil OS (Live CD - Try or Install)", 9, cols);
+
+        Assert.True(ten.Length < cols, $"Expected length < {cols}, got {ten.Length}: '{ten}'");
+        Assert.True(nine.Length < cols, $"Expected length < {cols}, got {nine.Length}: '{nine}'");
+        Assert.Equal(ten.Length, nine.Length);
+        Assert.Contains("10s", ten);
+        Assert.Contains("9s", nine);
     }
 
     private sealed class FakeVolumeService : ISystemVolumeService {

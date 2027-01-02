@@ -56,7 +56,8 @@ public sealed class PsCmdletContext {
         IKernelLog log,
         PsCmdletRegistry cmdletRegistry,
         IBootEnvironmentService? bootEnvironment = null,
-        IProcessManager? processManager = null
+        IProcessManager? processManager = null,
+        INetworkService? network = null
     ) {
         Evaluator = evaluator;
         Providers = providers;
@@ -73,6 +74,7 @@ public sealed class PsCmdletContext {
         CmdletRegistry = cmdletRegistry;
         BootEnvironment = bootEnvironment;
         ProcessManager = processManager;
+        Network = network;
     }
 
     public PsEvaluator Evaluator { get; }
@@ -90,6 +92,7 @@ public sealed class PsCmdletContext {
     public PsCmdletRegistry CmdletRegistry { get; }
     public IBootEnvironmentService? BootEnvironment { get; }
     public IProcessManager? ProcessManager { get; }
+    public INetworkService? Network { get; }
 
     public string CurrentLocation {
         get => Evaluator.CurrentLocation;
@@ -141,7 +144,8 @@ public sealed class PsEvaluator {
         string versionString,
         string initialLocation,
         IBootEnvironmentService? bootEnvironment = null,
-        IProcessManager? processManager = null
+        IProcessManager? processManager = null,
+        INetworkService? network = null
     ) {
         _cmdlets = PsBuiltInCmdlets.CreateRegistry();
         CurrentLocation = initialLocation;
@@ -160,7 +164,8 @@ public sealed class PsEvaluator {
             log,
             _cmdlets,
             bootEnvironment,
-            processManager
+            processManager,
+            network
         );
 
         _variables["true"] = true;

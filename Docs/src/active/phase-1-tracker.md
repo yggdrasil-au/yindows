@@ -17,7 +17,7 @@ Phase 1 converts YggdrasilOS from a statically coupled prototype into an acyclic
 | **M4** | Asset Seeder & Runtime Loader | Standalone `tools/AssetSeeder` + `tools/StageAssets.ps1` building 64 MiB `Build\assets.seed.img`; `AssetSeederService` + `AssetService` (`<= 1920x1080`, `<= 16 MiB` PNG limits) | `dotnet build` on `AssetSeeder`; `StageAssets.ps1` builds `Build\assets.seed.img`; guest boots with and without seed disk |
 | **M5** | Shared Compositor & Isolated UI | `LayoutPrimitives`, `FallbackAssets`, `InputRouter`, `SharedCompositor` (single ~7.91 MiB backbuffer, dirty rects, `TimerManager.Wait(16)`), `LockScreenView`, `LoginScreenView`, `DesktopView`, `UiSessionHost`; remove `src/PreOs/Desktop/` | `dotnet test` passes layout hit-tests; QEMU round-trip verifies `Lock`, `Sign Out`, `Return to PreOs`, `Shutdown` |
 | **M6** | Execution Placeholders & Boot Root | `BinaryHeaderDetector` (PE32, PE32+, ELF32, ELF64, `# YAPP-MANIFEST`), `OsPersonalities`, `ExecutableDispatcher`, `KernelServices`, `BootCoordinator`, thin `Kernel.cs` | `dotnet test` passes bounds-safe header tests; `os inspect <path>` prints personality diagnostics |
-| **M7** | 5-Part `mdBook` Documentation | Wire `Docs/src/SUMMARY.md`; author `current/`, `active/`, `architecture/` + ADR-0001, `concepts/`, `specs/` | Zero broken `SUMMARY.md` links; zero orphan `.md` files; `{{#include ../../../Style.md}}` resolves |
+| **M7** | 5-Part `mdBook` Documentation | Wire `Docs/src/SUMMARY.md`; author `current/`, `active/`, `architecture/` + ADR-0001, `concepts/`, `specs/` | Zero broken `SUMMARY.md` links; zero orphan `.md` files; `\{{#include ../../../Style.md}}` resolves |
 
 ## Integration Verification Matrix
 

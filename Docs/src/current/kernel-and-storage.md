@@ -54,3 +54,11 @@ Persistent drive-letter assignments are resolved via pure-C# `DriveLetterPolicy`
 - Writable FAT32 volumes whose `FSInfo.FSI_Free_Count` is `0xFFFFFFFF` (unknown) are scanned cooperatively by `Fat32SpaceScanner` (`src/Kernel/Storage/Fat32SpaceScanner.cs`) in `64 KiB` (`128`-sector) batched reads pumped tick-by-tick by `BootSplashView`, `UiSessionHost`, and PreOS `DiskSpaceQuery` — eliminating the old blocking `AlarmManager` + 1-sector `VfsManager.TryStatFs` freeze — and the computed free-cluster count is written back to `FSInfo` so subsequent boots read in `<1 ms`. `DiskFormatter` also seeds valid `FSInfo` immediately after formatting new FAT32 volumes.
 
 `ProtectedSystemPaths` (`src/Contracts/Kernel/ProtectedSystemPaths.cs`) marks `.metaDisk`, `.yggdrasil-seed-manifest.txt`, and OS registry store files (`Yindows\Config\{system,accounts}.reg.{a,b}`) as protected SYSTEM files across `YFileSystemService`, File Explorer, PowerShell cmdlets, and PreOS shell commands so users cannot delete, rename, or overwrite them (`YVolumeManager` and `RegistryStore` retain internal kernel/OS write access).
+
+## Networking (`KernelNetworkService`)
+
+`src/Kernel/Network/KernelNetworkService.cs` implements `INetworkService` (`src/Contracts/Kernel/NetworkContracts.cs`) on top of the Cosmos Gen 3 `3.0.111` network stack (`NetworkManager`, `NetworkAdapter`, `IPConfig`, `NetworkStack`, `DnsConfig`, `DhcpClient`, `IcmpClient`, `DnsClient`, and `System.Net.Sockets.TcpClient` plugs), paired with pure-managed `NetworkProtocolHelpers` (IPv4 parsing/formatting, DNS CSV parsing, HTTP/1.1 URL/response parsing; HTTPS/TLS is rejected cleanly until TLS exists).
+
+- **Boot & Persistence**: `NetworkConfigStore` (`src/OS/Network/NetworkConfigStore.cs`) loads and persists `HKLM\System\Network\{Enabled,Mode,IpAddress,SubnetMask,Gateway,DnsServers,HostName}` via `OsRegistry` during `BootCoordinator.OnBoot()`.
+- **No-NIC Graceful Degradation**: When no supported NIC (`e1000e`, `rtl8168`, or `virtio-net`) is attached (`DeviceCount == 0`), `KernelNetworkService` reports `NetworkConnectionState.Unavailable` immediately without delaying boot.
+- **PreOs Diagnostics**: `PreOsShell` exposes `os net [status | dhcp | ping <host>]` for recovery-time inspection and connectivity checks.

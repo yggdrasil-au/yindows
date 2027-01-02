@@ -172,7 +172,7 @@ public sealed class OsInstallerService : IOsInstallerService {
                 if (!AccountService.TryCreateAccountRecord(
                         trimmedUser,
                         request.InitialPassword,
-                        PrivilegeLevel.Admin,
+                        request.InitialUserPrivilege,
                         isInteractive: true,
                         nowTicks,
                         entropySeed: 1,
@@ -184,7 +184,7 @@ public sealed class OsInstallerService : IOsInstallerService {
         }
 
         bool formattedDisk = false;
-        bool bootloaderInstalled = false;
+        InstallBootStatus? bootStatus = null;
         string targetLetter;
         bool doCleanFormat = request.TargetKind == InstallTargetKind.UnformattedPhysicalDisk || request.CleanFormatDisk;
 
@@ -211,13 +211,20 @@ public sealed class OsInstallerService : IOsInstallerService {
             if (!_diskManagement.PrepareAndFormatBootableDisk(
                     diskIndex.Value,
                     out string? assignedLetter,
-                    out bootloaderInstalled,
+                    out BootDeploymentStatus kernelBootStatus,
                     out string diskMsg)
                 || string.IsNullOrWhiteSpace(assignedLetter)) {
                 AddLog(diskMsg);
                 return Fail(diskMsg, logs);
             }
 
+            bootStatus = new InstallBootStatus(
+                kernelBootStatus.KernelCopied,
+                kernelBootStatus.ConfigWritten,
+                kernelBootStatus.EfiLoaderCopied,
+                kernelBootStatus.BiosStageWritten,
+                kernelBootStatus.BiosSysCopied,
+                kernelBootStatus.DiagnosticMessage);
             AddLog(diskMsg);
             targetLetter = ExtractDriveLetter(assignedLetter);
             formattedDisk = true;
@@ -273,15 +280,36 @@ public sealed class OsInstallerService : IOsInstallerService {
             WriteSystemRegistry(targetRoot, request);
 
             AddLog("Writing account database (accounts.reg.a / accounts.reg.b)...");
-            WriteAccountDatabase(targetRoot, initialAccount, configureSystemPassword ? request.InitialPassword : null);
+            bool systemInteractive = initialAccount is null || !request.DisableSystemInteractiveLogin;
+            WriteAccountDatabase(
+                targetRoot,
+                initialAccount,
+                configureSystemPassword ? request.InitialPassword : null,
+                systemInteractive);
         }
 
         AddLog("Writing installation marker Yindows\\install.meta...");
-        WriteInstallMarker(targetRoot, targetLetter, filesDeployed, formattedDisk, bootloaderInstalled);
+        WriteInstallMarker(targetRoot, targetLetter, filesDeployed, formattedDisk, bootStatus);
 
         _bootEnvironment.Refresh();
+        if (formattedDisk && (bootStatus is null || !bootStatus.IsAnyBootable)) {
+            string reason = bootStatus?.DiagnosticMessage ?? "No boot files were deployed.";
+            LogMissingBootArtifacts(bootStatus, AddLog);
+            string failSummary = $"Data volume {targetRoot} was populated ({filesDeployed} asset(s)), but installation is NOT bootable: {reason}";
+            AddLog("ERROR: " + failSummary);
+            return new InstallResult(
+                Success: false,
+                InstalledDriveLetter: targetLetter,
+                FilesDeployed: filesDeployed,
+                FormattedDisk: true,
+                Summary: failSummary,
+                LogLines: logs.ToArray(),
+                BootStatus: bootStatus,
+                IsVolumePopulated: true);
+        }
+
         string bootNote = formattedDisk
-            ? (bootloaderInstalled ? " (UEFI+BIOS bootloader installed)" : " (disk formatted; bootloader incomplete)")
+            ? DescribeBootMode(bootStatus!)
             : " (in-place update; bootloader unchanged)";
         string summary = $"Installed Yindows to {targetRoot} ({filesDeployed} asset(s) deployed){bootNote}.";
         AddLog(summary);
@@ -292,7 +320,9 @@ public sealed class OsInstallerService : IOsInstallerService {
             FilesDeployed: filesDeployed,
             FormattedDisk: formattedDisk,
             Summary: summary,
-            LogLines: logs.ToArray());
+            LogLines: logs.ToArray(),
+            BootStatus: bootStatus,
+            IsVolumePopulated: true);
     }
 
     private void EnsureDirectoryLayout(string targetRoot) {
@@ -335,8 +365,15 @@ public sealed class OsInstallerService : IOsInstallerService {
         _fileSystem.WriteAllText(OsPaths.CombineDriveRelative(targetRoot, @"Yindows\Config\system.reg.b"), hiveContent);
     }
 
-    private void WriteAccountDatabase(string targetRoot, UserAccount? initialAccount, string? systemPassword) {
-        UserAccount systemAccount = AccountService.CreateDefaultSystemAccount();
+    private void WriteAccountDatabase(
+        string targetRoot,
+        UserAccount? initialAccount,
+        string? systemPassword,
+        bool systemInteractive
+    ) {
+        UserAccount systemAccount = AccountService.CreateDefaultSystemAccount() with {
+            IsInteractive = systemInteractive,
+        };
         if (!string.IsNullOrEmpty(systemPassword)) {
             AccountService.TryUpdatePasswordRecord(systemAccount, systemPassword, _clock.GetUtcNow().Ticks, 7, out systemAccount);
         }
@@ -351,22 +388,72 @@ public sealed class OsInstallerService : IOsInstallerService {
         _fileSystem.WriteAllText(OsPaths.CombineDriveRelative(targetRoot, @"Yindows\Config\accounts.reg.b"), storeContent);
     }
 
-    private void WriteInstallMarker(string targetRoot, string targetLetter, int filesDeployed, bool formattedDisk, bool bootloaderInstalled) {
+    private void WriteInstallMarker(
+        string targetRoot,
+        string targetLetter,
+        int filesDeployed,
+        bool formattedDisk,
+        InstallBootStatus? bootStatus
+    ) {
         string utc = _clock.GetUtcNow().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
         OsBootMode sourceMode = _bootEnvironment.GetInfo().Mode;
         string layout = formattedDisk ? "GPT-Win10" : "Existing";
-        string boot = bootloaderInstalled ? "Limine(UEFI+BIOS)" : "None";
+        string boot = formattedDisk ? (bootStatus?.BootloaderLabel ?? "None") : "Unchanged";
+        string bootable = formattedDisk ? (bootStatus?.IsAnyBootable == true ? "true" : "false") : "Unchanged";
         string content =
             "YINSTALL01\n"
-            + "Version=2\n"
+            + "Version=3\n"
             + $"InstalledUtc={utc}\n"
             + $"TargetDrive={targetLetter}:\\\n"
             + $"SourceMode={sourceMode}\n"
             + $"Layout={layout}\n"
             + $"Bootloader={boot}\n"
+            + $"Bootable={bootable}\n"
             + $"DeployedAssets={filesDeployed.ToString(CultureInfo.InvariantCulture)}\n";
+        if (formattedDisk && bootStatus is not null) {
+            content +=
+                $"KernelCopied={FormatBool(bootStatus.KernelCopied)}\n"
+                + $"ConfigWritten={FormatBool(bootStatus.ConfigWritten)}\n"
+                + $"EfiLoaderCopied={FormatBool(bootStatus.EfiLoaderCopied)}\n"
+                + $"BiosStageWritten={FormatBool(bootStatus.BiosStageWritten)}\n"
+                + $"BiosSysCopied={FormatBool(bootStatus.BiosSysCopied)}\n";
+        }
         _fileSystem.WriteAllText(OsPaths.CombineDriveRelative(targetRoot, @"Yindows\install.meta"), content);
     }
+
+    private static string DescribeBootMode(InstallBootStatus status) {
+        if (status.IsUefiBootable && status.IsBiosBootable) {
+            return " (UEFI+BIOS bootloader installed)";
+        }
+        if (status.IsUefiBootable) {
+            return " (UEFI bootloader installed; BIOS incomplete)";
+        }
+        return " (BIOS bootloader installed; UEFI incomplete)";
+    }
+
+    private static void LogMissingBootArtifacts(InstallBootStatus? status, Action<string> addLog) {
+        if (status is null) {
+            addLog("Missing boot status details from disk management.");
+            return;
+        }
+        if (!status.KernelCopied) {
+            addLog("Missing required artifact: /boot/yggdrasilKernel.elf");
+        }
+        if (!status.ConfigWritten) {
+            addLog("Missing required artifact: limine.conf");
+        }
+        if (!status.EfiLoaderCopied) {
+            addLog("Missing UEFI artifact: /EFI/BOOT/BOOTX64.EFI");
+        }
+        if (!status.BiosStageWritten) {
+            addLog("Missing BIOS artifact: MBR/BIOS boot stage");
+        }
+        if (!status.BiosSysCopied) {
+            addLog("Missing BIOS artifact: /boot/limine/limine-bios.sys");
+        }
+    }
+
+    private static string FormatBool(bool value) => value ? "true" : "false";
 
     private bool IsMountedRoot(string driveRoot) {
         IReadOnlyList<string> roots = _volumeService.GetMountedDriveRoots();

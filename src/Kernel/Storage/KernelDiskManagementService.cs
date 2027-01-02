@@ -85,7 +85,7 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
     }
 
     public bool PrepareAndFormatDisk(int diskIndex, out string? assignedDriveLetter, out string message) {
-        return PrepareAndFormatBootableDisk(diskIndex, out assignedDriveLetter, out _, out message);
+        return PrepareAndFormatBootableDisk(diskIndex, out assignedDriveLetter, out bool _, out message);
     }
 
     public bool PrepareAndFormatBootableDisk(
@@ -94,8 +94,19 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
         out bool bootloaderInstalled,
         out string message
     ) {
+        bool ok = PrepareAndFormatBootableDisk(diskIndex, out assignedDriveLetter, out BootDeploymentStatus bootStatus, out message);
+        bootloaderInstalled = bootStatus.IsAnyBootable;
+        return ok;
+    }
+
+    public bool PrepareAndFormatBootableDisk(
+        int diskIndex,
+        out string? assignedDriveLetter,
+        out BootDeploymentStatus bootStatus,
+        out string message
+    ) {
         assignedDriveLetter = null;
-        bootloaderInstalled = false;
+        bootStatus = new BootDeploymentStatus(false, false, false, false, false, "Boot files not deployed.");
 
         IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
         if (diskIndex < 0 || diskIndex >= devices.Count) {
@@ -168,11 +179,25 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
         }
 
         // Copy UEFI + BIOS Limine payloads and kernel ELF from the mounted Live ISO into the new ESP.
-        bool espOk = DeployBootFilesToEsp(espPartition, dataVolumeKey, out string espMsg);
-        if (!espOk) {
+        DeployBootFilesToEsp(
+            espPartition,
+            dataVolumeKey,
+            out bool copiedEfi,
+            out bool copiedSys,
+            out bool copiedKernel,
+            out bool wroteConfig,
+            out string espMsg);
+        if (!copiedEfi || !copiedKernel || !wroteConfig) {
             _log?.Warning(LogSource, espMsg);
         }
-        bootloaderInstalled = biosOk || espOk;
+
+        bootStatus = new BootDeploymentStatus(
+            KernelCopied: copiedKernel,
+            ConfigWritten: wroteConfig,
+            EfiLoaderCopied: copiedEfi,
+            BiosStageWritten: biosOk,
+            BiosSysCopied: copiedSys,
+            DiagnosticMessage: espMsg);
 
         string driveName = !YVolumeManager.TryGetVolumePath("C", out _)
             ? "C"
@@ -196,11 +221,11 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
         SystemVolumeService.InvalidateDriveSpaceCache($"{driveName}:\\");
         assignedDriveLetter = driveName;
 
-        string bootSummary = (espOk, biosOk) switch {
+        string bootSummary = (bootStatus.IsUefiBootable, bootStatus.IsBiosBootable) switch {
             (true, true) => "UEFI+BIOS bootloader installed",
-            (true, false) => "UEFI bootloader installed",
-            (false, true) => "BIOS bootloader installed",
-            _ => $"bootloader incomplete ({espMsg})"
+            (true, false) => "UEFI bootloader installed (BIOS incomplete)",
+            (false, true) => "BIOS bootloader installed (UEFI incomplete)",
+            _ => $"bootloader NOT bootable ({espMsg})"
         };
         message = $"Disk {diskIndex} ({disk.Name}) formatted (ESP+BIOS+Meta+Data), mounted as {driveName}:\\, {bootSummary}.";
         _log?.Info(LogSource, message);
@@ -331,10 +356,11 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
                         if (isReadOnly) {
                             diskReadOnly = diskReadOnly || isOptical;
                         }
-                        if (_volumes.TryGetCachedDriveSpace(root, out ulong cachedTotal, out ulong cachedFree, out _)) {
-                            freeBytes = cachedFree;
-                            if (cachedTotal > 0) {
-                                partBytes = cachedTotal;
+                        DriveSpaceInfo spaceInfo = _volumes.GetDriveSpaceInfo(root);
+                        if (spaceInfo.State == DriveSpaceState.Known) {
+                            freeBytes = spaceInfo.FreeBytes;
+                            if (spaceInfo.TotalBytes > 0) {
+                                partBytes = spaceInfo.TotalBytes;
                             }
                         }
                         fsLabel = isOptical ? "CDFS" : "FAT32";
@@ -711,14 +737,20 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
             }
         }
 
-        bool hasBootloader = hasEfiLoader || hasBiosLimineSector || hasForeignEfi;
+        bool uefiBootable = hasEfiLoader && hasKernel;
+        bool biosBootable = hasBiosLimineSector && hasBiosSys && hasKernel;
+        bool hasBootloader = uefiBootable || biosBootable || hasForeignEfi;
         string bootLabel;
-        if (hasEfiLoader && hasBiosLimineSector) {
+        if (uefiBootable && biosBootable) {
             bootLabel = "Limine (UEFI+BIOS)";
-        } else if (hasEfiLoader) {
+        } else if (uefiBootable) {
             bootLabel = "Limine (UEFI)";
-        } else if (hasBiosLimineSector) {
-            bootLabel = hasBiosSys ? "Limine (BIOS)" : "Limine (BIOS MBR)";
+        } else if (biosBootable) {
+            bootLabel = "Limine (BIOS)";
+        } else if (hasEfiLoader || hasBiosLimineSector) {
+            bootLabel = hasBiosLimineSector && !hasBiosSys && !hasEfiLoader
+                ? "Limine (BIOS MBR only)"
+                : "Limine (Incomplete)";
         } else if (hasForeignEfi) {
             bootLabel = "External (EFI)";
         } else if (hasMbrSig && partitions.Count > 0) {
@@ -794,7 +826,20 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
         }
     }
 
-    private bool DeployBootFilesToEsp(Partition espPartition, ulong dataVolumeKey, out string statusMessage) {
+    private bool DeployBootFilesToEsp(
+        Partition espPartition,
+        ulong dataVolumeKey,
+        out bool copiedEfi,
+        out bool copiedSys,
+        out bool copiedKernel,
+        out bool wroteConfig,
+        out string statusMessage
+    ) {
+        copiedEfi = false;
+        copiedSys = false;
+        copiedKernel = false;
+        wroteConfig = false;
+
         string? liveRoot = FindLiveBootMediaMount();
         if (string.IsNullOrEmpty(liveRoot)) {
             statusMessage = "No mounted ISO/source media containing /boot/yggdrasilKernel.elf or /EFI/BOOT/BOOTX64.EFI was found.";
@@ -812,9 +857,9 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
             EnsureVfsDirectory(TempEspMountPoint + "/boot");
             EnsureVfsDirectory(TempEspMountPoint + "/boot/limine");
 
-            bool copiedEfi = TryStreamCopy(liveRoot + "/EFI/BOOT/BOOTX64.EFI", TempEspMountPoint + "/EFI/BOOT/BOOTX64.EFI");
-            bool copiedSys = TryStreamCopy(liveRoot + "/boot/limine/limine-bios.sys", TempEspMountPoint + "/boot/limine/limine-bios.sys");
-            bool copiedKernel = TryStreamCopy(liveRoot + "/boot/yggdrasilKernel.elf", TempEspMountPoint + "/boot/yggdrasilKernel.elf");
+            copiedEfi = TryStreamCopy(liveRoot + "/EFI/BOOT/BOOTX64.EFI", TempEspMountPoint + "/EFI/BOOT/BOOTX64.EFI");
+            copiedSys = TryStreamCopy(liveRoot + "/boot/limine/limine-bios.sys", TempEspMountPoint + "/boot/limine/limine-bios.sys");
+            copiedKernel = TryStreamCopy(liveRoot + "/boot/yggdrasilKernel.elf", TempEspMountPoint + "/boot/yggdrasilKernel.elf");
 
             string limineConf =
                 "timeout: 0\n\n"
@@ -824,15 +869,22 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
                 + "    path: boot():/boot/yggdrasilKernel.elf\n";
             File.WriteAllText(TempEspMountPoint + "/boot/limine/limine.conf", limineConf);
             File.WriteAllText(TempEspMountPoint + "/limine.conf", limineConf);
+            wroteConfig = true;
 
-            if (!copiedEfi || !copiedKernel) {
-                statusMessage = $"Copied BOOTX64.EFI={copiedEfi}, limine-bios.sys={copiedSys}, kernel={copiedKernel}.";
-                return false;
+            if (!copiedEfi || !copiedKernel || !copiedSys) {
+                statusMessage = $"BOOTX64.EFI={copiedEfi}, limine-bios.sys={copiedSys}, kernel={copiedKernel}, config={wroteConfig}.";
+                return copiedEfi && copiedKernel && wroteConfig;
             }
 
-            statusMessage = "Deployed UEFI/BIOS Limine files and kernel ELF to ESP.";
+            statusMessage = "Deployed UEFI/BIOS Limine files, config, and kernel ELF to ESP.";
             return true;
-        } catch (Exception ex) {
+        } catch (IOException ex) {
+            statusMessage = $"Failed copying boot files to ESP (I/O): {ex.Message}";
+            return false;
+        } catch (UnauthorizedAccessException ex) {
+            statusMessage = $"Failed copying boot files to ESP (access denied): {ex.Message}";
+            return false;
+        } catch (InvalidOperationException ex) {
             statusMessage = $"Failed copying boot files to ESP: {ex.Message}";
             return false;
         } finally {
@@ -863,18 +915,26 @@ public sealed class KernelDiskManagementService : IDiskManagementService {
             return false;
         }
 
-        byte[] buffer = new byte[CopyBufferBytes];
-        using FileStream input = File.OpenRead(sourcePath);
-        using FileStream output = File.Create(destinationPath);
-        while (true) {
-            int read = input.Read(buffer, 0, buffer.Length);
-            if (read <= 0) {
-                break;
+        try {
+            byte[] buffer = new byte[CopyBufferBytes];
+            long totalCopied = 0;
+            using FileStream input = File.OpenRead(sourcePath);
+            using FileStream output = File.Create(destinationPath);
+            while (true) {
+                int read = input.Read(buffer, 0, buffer.Length);
+                if (read <= 0) {
+                    break;
+                }
+                output.Write(buffer, 0, read);
+                totalCopied += read;
             }
-            output.Write(buffer, 0, read);
+            output.Flush();
+            return totalCopied > 0;
+        } catch (IOException) {
+            return false;
+        } catch (UnauthorizedAccessException) {
+            return false;
         }
-        output.Flush();
-        return true;
     }
 
     private static byte[]? LoadEmbeddedLimineBiosHdd() {

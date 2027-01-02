@@ -14,12 +14,14 @@ using yggdrasilKernel.Contracts.UI;
 using yggdrasilKernel.Kernel.Diagnostics;
 using yggdrasilKernel.Kernel.Display;
 using yggdrasilKernel.Kernel.HAL;
+using yggdrasilKernel.Kernel.Network;
 using yggdrasilKernel.Kernel.Storage;
 using yggdrasilKernel.Kernel.Vfs;
 using yggdrasilKernel.OS.Accounts;
 using yggdrasilKernel.OS.Assets;
 using yggdrasilKernel.OS.Execution;
 using yggdrasilKernel.OS.Installer;
+using yggdrasilKernel.OS.Network;
 using yggdrasilKernel.OS.PowerShell;
 using yggdrasilKernel.OS.Registry;
 using yggdrasilKernel.OS.Security;
@@ -58,7 +60,8 @@ public sealed class KernelServices {
         IUiSessionHost uiSessionHost,
         BootMenuController bootMenu,
         PreOsConsoleLogSink preOsLogSink,
-        IPowerShellEngine powerShell
+        IPowerShellEngine powerShell,
+        INetworkService network
     ) {
         Clock = clock ?? throw new ArgumentNullException(nameof(clock));
         Log = log ?? throw new ArgumentNullException(nameof(log));
@@ -82,6 +85,7 @@ public sealed class KernelServices {
         BootMenu = bootMenu ?? throw new ArgumentNullException(nameof(bootMenu));
         PreOsLogSink = preOsLogSink ?? throw new ArgumentNullException(nameof(preOsLogSink));
         PowerShell = powerShell ?? throw new ArgumentNullException(nameof(powerShell));
+        Network = network ?? throw new ArgumentNullException(nameof(network));
     }
 
     /* :: :: Constructors :: END :: */
@@ -110,6 +114,7 @@ public sealed class KernelServices {
     public BootMenuController BootMenu { get; }
     public PreOsConsoleLogSink PreOsLogSink { get; }
     public IPowerShellEngine PowerShell { get; }
+    public INetworkService Network { get; }
 
     /* :: :: Properties :: END :: */
     // //
@@ -126,6 +131,7 @@ public sealed class KernelServices {
         DiskSpaceQuery.ConfigureLog(logger);
 
         IPowerService powerService = new PowerControlService(logger);
+        INetworkService networkService = new KernelNetworkService(clock, logger);
         ISystemVolumeService systemVolumeService = new SystemVolumeService();
         IFileSystemService fileSystemService = new YFileSystemService();
 
@@ -246,7 +252,8 @@ public sealed class KernelServices {
             windowManager,
             logger,
             bootEnvironmentService,
-            processManager
+            processManager,
+            networkService
         );
         IConsoleHostLauncher consoleHostLauncher = new TerminalConsoleHostLauncher(
             windowManager,
@@ -257,20 +264,20 @@ public sealed class KernelServices {
         );
         processManager.SetConsoleHostLauncher(consoleHostLauncher);
         IAppRegistry appRegistry = new AppRegistry();
-        appRegistry.Register(
-            new SettingsAppDescriptor(
-                displayModeController,
-                registryService,
-                assetService,
-                timeService,
-                accountService,
-                sessionManager,
-                logger,
-                userVaultService,
-                clipboardService,
-                contextMenuService
-            )
+        SettingsAppDescriptor settingsDescriptor = new(
+            displayModeController,
+            registryService,
+            assetService,
+            timeService,
+            accountService,
+            sessionManager,
+            logger,
+            userVaultService,
+            clipboardService,
+            contextMenuService,
+            networkService
         );
+        appRegistry.Register(settingsDescriptor);
         appRegistry.Register(
             new FileExplorerAppDescriptor(
                 systemVolumeService,
@@ -292,7 +299,8 @@ public sealed class KernelServices {
                 registryService,
                 windowManager,
                 bootEnvironmentService,
-                processManager
+                processManager,
+                networkService
             )
         );
         appRegistry.Register(
@@ -343,7 +351,8 @@ public sealed class KernelServices {
             installerService,
             bootMenu,
             diskManagementService,
-            processManager
+            processManager,
+            networkService
         );
         IUiSessionHost uiSessionHost = new UiSessionHost(
             compositor,
@@ -364,7 +373,13 @@ public sealed class KernelServices {
             clipboardService: clipboardService,
             contextMenu: contextMenuService,
             keyDebugLog: keyDebugLogService,
-            systemVolume: systemVolumeService
+            systemVolume: systemVolumeService,
+            processManager: processManager,
+            networkService: networkService,
+            onOpenNetworkSettings: () => {
+                settingsDescriptor.RequestInitialPage(SettingsPage.Network);
+                windowManager.OpenApp(settingsDescriptor);
+            }
         );
 
         return new KernelServices(
@@ -389,7 +404,8 @@ public sealed class KernelServices {
             uiSessionHost,
             bootMenu,
             preOsLogSink,
-            powerShellEngine
+            powerShellEngine,
+            networkService
         );
     }
 

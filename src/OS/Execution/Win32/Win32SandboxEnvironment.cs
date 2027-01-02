@@ -164,7 +164,9 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
     private uint _bkColorArgb = 0xFF1F232Bu;
     private bool _transparentBk = true;
     private readonly ulong _startTickMs;
-    private X64CpuEmulator? _cpu;
+    private readonly IHandleTable? _handleTable;
+    private readonly Dictionary<ulong, int> _trackedHandles = new();
+    private IExecutionCallbackInvoker? _callbackInvoker;
 
     public Win32SandboxEnvironment(
         int pid,
@@ -177,7 +179,8 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
         IWindowManager? windowManager = null,
         bool allowGui = true,
         Action<ProcessState, int, string>? onGuiClosed = null,
-        Pe32PlusImage? image = null
+        Pe32PlusImage? image = null,
+        IHandleTable? handleTable = null
     ) {
         _pid = pid;
         _appFileName = string.IsNullOrWhiteSpace(appName) ? "app.exe" : appName;
@@ -193,6 +196,7 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
         _windowManager = windowManager;
         _allowGui = allowGui;
         _onGuiClosed = onGuiClosed;
+        _handleTable = handleTable;
         _registry = new Win32SandboxRegistry(_sandboxRoot, fileSystem, volumes);
         _startTickMs = GetCurrentEpochMs();
         _rngState = unchecked((uint)(_startTickMs ^ (ulong)(pid * 2654435761L)));
@@ -236,7 +240,7 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
     internal uint TextColorArgb { get => _textColorArgb; set => _textColorArgb = value; }
     internal uint BkColorArgb { get => _bkColorArgb; set => _bkColorArgb = value; }
     internal bool TransparentBk { get => _transparentBk; set => _transparentBk = value; }
-    internal X64CpuEmulator? Cpu => _cpu;
+    internal IExecutionCallbackInvoker? CallbackInvoker => _callbackInvoker;
     internal ulong CommandLineVaA { get => _commandLineVaA; set => _commandLineVaA = value; }
     internal ulong CommandLineVaW { get => _commandLineVaW; set => _commandLineVaW = value; }
     internal ulong EnvBlockVaA { get => _envBlockVaA; set => _envBlockVaA = value; }
@@ -254,8 +258,8 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
     public string StandardError => _stderr.ToString();
     public int? OpenedWindowId { get; internal set; }
 
-    public void AttachCpu(X64CpuEmulator cpu) {
-        _cpu = cpu;
+    public void AttachCallbackInvoker(IExecutionCallbackInvoker invoker) {
+        _callbackInvoker = invoker;
     }
 
     internal void NotifyGuiClosed(ProcessState state, int code, string message) {
@@ -265,25 +269,55 @@ public sealed class Win32SandboxEnvironment : IX64ExecutionHost {
     internal ulong AllocFileHandle(OpenWin32File file) {
         ulong h = _nextHandle++;
         _handles[h] = file;
+        TrackOwnedHandle(h, file.Pipe is not null ? HandleKind.Pipe : HandleKind.File, file.HostPath, file);
         return h;
     }
 
     internal ulong AllocMappingHandle(Win32FileMapping mapping) {
         ulong h = _nextMapHandle++;
         _mappings[h] = mapping;
+        TrackOwnedHandle(h, HandleKind.FileMapping, mapping.HostPath ?? "anonymous-mapping", mapping);
         return h;
     }
 
     internal ulong AllocFindHandle(Win32FindHandle handle) {
         ulong h = _nextFindHandle++;
         _findHandles[h] = handle;
+        TrackOwnedHandle(h, HandleKind.Directory, "find-handle", handle);
         return h;
     }
 
     internal ulong AllocSyncHandle() {
         ulong h = _nextSyncHandle++;
         _syncHandles.Add(h);
+        TrackOwnedHandle(h, HandleKind.SyncEvent, "sync-event", null);
         return h;
+    }
+
+    public void CloseAllResources() {
+        _handles.Clear();
+        _mappings.Clear();
+        _crtFiles.Clear();
+        _findHandles.Clear();
+        _syncHandles.Clear();
+        _windows.Clear();
+        _brushes.Clear();
+        if (_handleTable is not null) {
+            foreach (KeyValuePair<ulong, int> kv in _trackedHandles) {
+                _handleTable.TryClose(kv.Value);
+            }
+        }
+        _trackedHandles.Clear();
+    }
+
+    private void TrackOwnedHandle(ulong winHandle, HandleKind kind, string description, object? payload) {
+        if (_handleTable is null) {
+            return;
+        }
+        int id = _handleTable.Allocate(kind, HandleRights.All, description, payload);
+        if (id > 0) {
+            _trackedHandles[winHandle] = id;
+        }
     }
 
     internal ulong AllocModuleHandle(string moduleName) {

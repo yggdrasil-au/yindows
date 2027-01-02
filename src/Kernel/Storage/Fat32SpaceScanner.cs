@@ -24,13 +24,19 @@ public sealed class Fat32SpaceScanner {
             Partition partition,
             Fat32BpbInfo bpb,
             bool canWriteFsInfo,
-            Action<string, ulong, ulong, bool> onComplete
+            ulong volumeKey,
+            long generation,
+            Func<string, ulong, long, bool> isStillValid,
+            Action<string, ulong, long, ulong, ulong, bool> onComplete
         ) {
             DriveName = driveName;
             MountPoint = mountPoint;
             Partition = partition;
             Bpb = bpb;
             CanWriteFsInfo = canWriteFsInfo;
+            VolumeKey = volumeKey;
+            Generation = generation;
+            IsStillValid = isStillValid;
             OnComplete = onComplete;
         }
 
@@ -39,7 +45,11 @@ public sealed class Fat32SpaceScanner {
         public Partition Partition { get; }
         public Fat32BpbInfo Bpb { get; }
         public bool CanWriteFsInfo { get; }
-        public Action<string, ulong, ulong, bool> OnComplete { get; }
+        public ulong VolumeKey { get; }
+        public long Generation { get; }
+        public Func<string, ulong, long, bool> IsStillValid { get; }
+        public Action<string, ulong, long, ulong, ulong, bool> OnComplete { get; }
+        public bool Cancelled { get; set; }
         public uint CurrentFatSector { get; set; }
         public ulong FreeClusters { get; set; }
         public uint FirstFreeHint { get; set; }
@@ -79,7 +89,10 @@ public sealed class Fat32SpaceScanner {
         Partition partition,
         Fat32BpbInfo bpb,
         bool canWriteFsInfo,
-        Action<string, ulong, ulong, bool> onComplete
+        ulong volumeKey,
+        long generation,
+        Func<string, ulong, long, bool> isStillValid,
+        Action<string, ulong, long, ulong, ulong, bool> onComplete
     ) {
         if (string.IsNullOrWhiteSpace(driveName) || bpb.FatSizeSectors == 0 || bpb.TotalClusters == 0) {
             return false;
@@ -90,8 +103,55 @@ public sealed class Fat32SpaceScanner {
                 return false;
             }
             _queuedDrives.Add(driveName);
-            _queue.Enqueue(new Fat32ScanJob(driveName, mountPoint, partition, bpb, canWriteFsInfo, onComplete));
+            _queue.Enqueue(new Fat32ScanJob(
+                driveName,
+                mountPoint,
+                partition,
+                bpb,
+                canWriteFsInfo,
+                volumeKey,
+                generation,
+                isStillValid,
+                onComplete));
             return true;
+        }
+    }
+
+    public void CancelDrive(string driveName) {
+        if (string.IsNullOrWhiteSpace(driveName)) {
+            return;
+        }
+
+        lock (_sync) {
+            if (_active is not null && string.Equals(_active.DriveName, driveName, StringComparison.OrdinalIgnoreCase)) {
+                _active.Cancelled = true;
+            }
+
+            if (_queue.Count > 0) {
+                int count = _queue.Count;
+                for (int i = 0; i < count; i++) {
+                    Fat32ScanJob job = _queue.Dequeue();
+                    if (string.Equals(job.DriveName, driveName, StringComparison.OrdinalIgnoreCase)) {
+                        job.Cancelled = true;
+                        _queuedDrives.Remove(job.DriveName);
+                    } else {
+                        _queue.Enqueue(job);
+                    }
+                }
+            }
+        }
+    }
+
+    public void CancelAll() {
+        lock (_sync) {
+            if (_active is not null) {
+                _active.Cancelled = true;
+            }
+            while (_queue.Count > 0) {
+                Fat32ScanJob job = _queue.Dequeue();
+                job.Cancelled = true;
+            }
+            _queuedDrives.Clear();
         }
     }
 
@@ -111,14 +171,19 @@ public sealed class Fat32SpaceScanner {
                 job = _active;
             }
 
+            if (job.Cancelled || !job.IsStillValid(job.DriveName, job.VolumeKey, job.Generation)) {
+                FinishJob(job, succeeded: false, abandoned: true);
+                continue;
+            }
+
             didWork = true;
             if (!ProcessOneChunk(job)) {
-                FinishJob(job, succeeded: false);
+                FinishJob(job, succeeded: false, abandoned: job.Cancelled);
                 continue;
             }
 
             if (job.CurrentFatSector >= job.Bpb.FatSizeSectors) {
-                FinishJob(job, succeeded: true);
+                FinishJob(job, succeeded: true, abandoned: false);
             }
         }
 
@@ -190,11 +255,12 @@ public sealed class Fat32SpaceScanner {
         }
     }
 
-    private void FinishJob(Fat32ScanJob job, bool succeeded) {
+    private void FinishJob(Fat32ScanJob job, bool succeeded, bool abandoned) {
+        bool stillValid = !abandoned && !job.Cancelled && job.IsStillValid(job.DriveName, job.VolumeKey, job.Generation);
         ulong totalBytes = job.Bpb.TotalDataBytes;
-        ulong freeBytes = succeeded ? Math.Min(job.FreeClusters, job.Bpb.TotalClusters) * job.Bpb.ClusterSizeBytes : 0UL;
+        ulong freeBytes = succeeded && stillValid ? Math.Min(job.FreeClusters, job.Bpb.TotalClusters) * job.Bpb.ClusterSizeBytes : 0UL;
 
-        if (succeeded && job.CanWriteFsInfo) {
+        if (succeeded && stillValid && job.CanWriteFsInfo) {
             bool updated = TryWriteFsInfo(job.Partition, job.Bpb, Math.Min(job.FreeClusters, job.Bpb.TotalClusters), job.FirstFreeHint, _sectorBuffer);
             if (updated) {
                 Log.WriteString($"[Fat32SpaceScanner] Self-healed FSInfo on {job.DriveName}:\\ (free={freeBytes} bytes).\n");
@@ -208,7 +274,9 @@ public sealed class Fat32SpaceScanner {
             _queuedDrives.Remove(job.DriveName);
         }
 
-        job.OnComplete(job.DriveName, totalBytes, freeBytes, succeeded);
+        if (stillValid) {
+            job.OnComplete(job.DriveName, job.VolumeKey, job.Generation, totalBytes, freeBytes, succeeded);
+        }
     }
 
     private static bool TryWriteFsInfo(

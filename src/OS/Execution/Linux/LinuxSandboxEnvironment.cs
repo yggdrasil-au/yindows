@@ -69,6 +69,8 @@ public sealed class LinuxSandboxEnvironment : IX64ExecutionHost {
     private readonly IFileSystemService _fileSystem;
     private readonly ISystemVolumeService _volumes;
     private readonly IClock _clock;
+    private readonly IHandleTable? _handleTable;
+    private readonly Dictionary<int, int> _trackedFdHandles = new();
     private readonly Dictionary<int, LinuxFdEntry> _fds = new();
     private readonly StringBuilder _stdout = new();
     private readonly StringBuilder _stderr = new();
@@ -87,7 +89,8 @@ public sealed class LinuxSandboxEnvironment : IX64ExecutionHost {
         X64VirtualMemory memory,
         IFileSystemService fileSystem,
         ISystemVolumeService volumes,
-        IClock clock
+        IClock clock,
+        IHandleTable? handleTable = null
     ) {
         _pid = pid;
         _appFileName = string.IsNullOrWhiteSpace(appName) ? "linux_app" : appName;
@@ -102,6 +105,7 @@ public sealed class LinuxSandboxEnvironment : IX64ExecutionHost {
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         _volumes = volumes ?? throw new ArgumentNullException(nameof(volumes));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _handleTable = handleTable;
         _startEpochMs = GetCurrentEpochMs();
         _rngState = unchecked((uint)(_startEpochMs ^ (ulong)(pid * 2654435761L)));
         _commName = _appFileName.Length > 15 ? _appFileName.Substring(0, 15) : _appFileName;
@@ -109,6 +113,9 @@ public sealed class LinuxSandboxEnvironment : IX64ExecutionHost {
         _fds[0] = new LinuxFdEntry(LinuxFdKind.Stdin, "/dev/stdin", canRead: true, canWrite: false);
         _fds[1] = new LinuxFdEntry(LinuxFdKind.Stdout, "/dev/stdout", canRead: false, canWrite: true);
         _fds[2] = new LinuxFdEntry(LinuxFdKind.Stderr, "/dev/stderr", canRead: false, canWrite: true);
+        TrackFdHandle(0, _fds[0]);
+        TrackFdHandle(1, _fds[1]);
+        TrackFdHandle(2, _fds[2]);
     }
 
     internal int Pid => _pid;
@@ -143,10 +150,43 @@ public sealed class LinuxSandboxEnvironment : IX64ExecutionHost {
             fd++;
         }
         _fds[fd] = entry;
+        TrackFdHandle(fd, entry);
         if (fd >= _nextFd) {
             _nextFd = fd + 1;
         }
         return fd;
+    }
+
+    public void CloseAllResources() {
+        _fds.Clear();
+        if (_handleTable is not null) {
+            foreach (KeyValuePair<int, int> kv in _trackedFdHandles) {
+                _handleTable.TryClose(kv.Value);
+            }
+        }
+        _trackedFdHandles.Clear();
+    }
+
+    private void TrackFdHandle(int fd, LinuxFdEntry entry) {
+        if (_handleTable is null) {
+            return;
+        }
+        HandleKind kind = entry.Kind switch {
+            LinuxFdKind.Directory => HandleKind.Directory,
+            LinuxFdKind.PipeRead or LinuxFdKind.PipeWrite => HandleKind.Pipe,
+            _ => HandleKind.File,
+        };
+        HandleRights rights = HandleRights.Close | HandleRights.Duplicate;
+        if (entry.CanRead) {
+            rights |= HandleRights.Read;
+        }
+        if (entry.CanWrite) {
+            rights |= HandleRights.Write;
+        }
+        int id = _handleTable.Allocate(kind, rights, entry.PosixPath, entry);
+        if (id > 0) {
+            _trackedFdHandles[fd] = id;
+        }
     }
 
     internal void AppendStdout(string text) => AppendCapped(_stdout, text);

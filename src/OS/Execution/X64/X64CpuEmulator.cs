@@ -3,6 +3,11 @@ using System;
 
 namespace yggdrasilKernel.OS.Execution.X64;
 
+public enum X64StepStatus {
+    Running,
+    Exited,
+}
+
 public interface IX64ExecutionHost {
     ulong HandleThunkCall(ulong thunkVa, ulong[] regs, ulong rsp);
     long HandleSyscall(ulong[] regs);
@@ -55,23 +60,20 @@ public sealed partial class X64CpuEmulator {
     private readonly ulong[] _xmmHi = new ulong[16];
     private ulong _rip;
     private ulong _rflags = 0x202UL; // IF set
+    private long _remainingFuel;
 
     public long InstructionsExecuted { get; private set; }
     public int ExitCode { get; private set; }
 
-    public int Run(
+    public void Initialize(
         X64VirtualMemory mem,
         ulong entryRip,
         ulong initialRsp,
-        IX64ExecutionHost host,
         bool pushReturnSentinel = true,
         int maxInstructions = 5_000_000
     ) {
         if (mem is null) {
             throw new ArgumentNullException(nameof(mem));
-        }
-        if (host is null) {
-            throw new ArgumentNullException(nameof(host));
         }
 
         Array.Clear(_regs, 0, _regs.Length);
@@ -83,15 +85,83 @@ public sealed partial class X64CpuEmulator {
             Push64(mem, X64VirtualMemory.EntryReturnSentinel);
         }
         _rip = entryRip;
-
         InstructionsExecuted = 0;
-        long budget = Math.Max(1, maxInstructions);
+        ExitCode = 0;
+        _remainingFuel = Math.Max(1, maxInstructions);
+    }
 
+    public X64StepStatus StepSlice(
+        X64VirtualMemory mem,
+        IX64ExecutionHost host,
+        int sliceInstructions,
+        out int exitCode
+    ) {
+        if (mem is null) {
+            throw new ArgumentNullException(nameof(mem));
+        }
+        if (host is null) {
+            throw new ArgumentNullException(nameof(host));
+        }
+
+        long sliceBudget = Math.Max(1, sliceInstructions);
         try {
-            return ExecuteLoop(mem, host, ref budget);
+            while (sliceBudget > 0) {
+                if (_rip == X64VirtualMemory.EntryReturnSentinel) {
+                    ExitCode = unchecked((int)_regs[RAX]);
+                    exitCode = ExitCode;
+                    return X64StepStatus.Exited;
+                }
+
+                if (_rip >= X64VirtualMemory.ThunkBase && _rip < X64VirtualMemory.ThunkEnd) {
+                    ulong retVal = host.HandleThunkCall(_rip, _regs, _regs[RSP]);
+                    _regs[RAX] = retVal;
+                    _rip = Pop64(mem);
+                    continue;
+                }
+
+                if (_remainingFuel <= 0) {
+                    throw new X64TrapException("Instruction fuel exhausted (possible infinite loop).");
+                }
+
+                _remainingFuel--;
+                sliceBudget--;
+                InstructionsExecuted++;
+                StepInstruction(mem, host);
+            }
+
+            if (_rip == X64VirtualMemory.EntryReturnSentinel) {
+                ExitCode = unchecked((int)_regs[RAX]);
+                exitCode = ExitCode;
+                return X64StepStatus.Exited;
+            }
+
+            exitCode = 0;
+            return X64StepStatus.Running;
         } catch (X64ExitException ex) {
             ExitCode = ex.ExitCode;
-            return ex.ExitCode;
+            exitCode = ex.ExitCode;
+            return X64StepStatus.Exited;
+        }
+    }
+
+    public int Run(
+        X64VirtualMemory mem,
+        ulong entryRip,
+        ulong initialRsp,
+        IX64ExecutionHost host,
+        bool pushReturnSentinel = true,
+        int maxInstructions = 5_000_000
+    ) {
+        if (host is null) {
+            throw new ArgumentNullException(nameof(host));
+        }
+
+        Initialize(mem, entryRip, initialRsp, pushReturnSentinel, maxInstructions);
+        while (true) {
+            int slice = (int)Math.Min(_remainingFuel > 0 ? _remainingFuel : 1L, 50_000L);
+            if (StepSlice(mem, host, slice, out int exitCode) == X64StepStatus.Exited) {
+                return exitCode;
+            }
         }
     }
 

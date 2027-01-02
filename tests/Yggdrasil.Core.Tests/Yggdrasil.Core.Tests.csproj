@@ -17,6 +17,7 @@
 
     <ItemGroup>
         <Compile Include="..\..\src\Contracts\**\*.cs" Link="Linked\Contracts\%(RecursiveDir)%(Filename)%(Extension)" />
+        <Compile Include="..\..\src\Kernel\Storage\VolumeSpaceCoordinator.cs" Link="Linked\Kernel\Storage\VolumeSpaceCoordinator.cs" />
         <Compile Include="..\..\src\OS\Paths\OsPaths.cs" Link="Linked\OS\Paths\OsPaths.cs" />
         <Compile Include="..\..\src\OS\Registry\RegistryDocument.cs" Link="Linked\OS\Registry\RegistryDocument.cs" />
         <Compile Include="..\..\src\OS\Registry\OsRegistryService.cs" Link="Linked\OS\Registry\OsRegistryService.cs" />
@@ -45,6 +46,12 @@
         <Compile Include="..\..\src\UI\WindowManager\**\*.cs" Link="Linked\UI\WindowManager\%(RecursiveDir)%(Filename)%(Extension)" />
         <Compile Include="..\..\src\UI\BootMenu\BootMenuView.cs" Link="Linked\UI\BootMenu\BootMenuView.cs" />
         <Compile Include="..\..\src\UI\BootSplash\BootSplashView.cs" Link="Linked\UI\BootSplash\BootSplashView.cs" />
+        <Compile Include="..\..\src\UI\Desktop\GregorianCalendarModel.cs" Link="Linked\UI\Desktop\GregorianCalendarModel.cs" />
+        <Compile Include="..\..\src\UI\Desktop\CalendarFlyoutLayout.cs" Link="Linked\UI\Desktop\CalendarFlyoutLayout.cs" />
+        <Compile Include="..\..\src\UI\Desktop\CalendarFlyoutController.cs" Link="Linked\UI\Desktop\CalendarFlyoutController.cs" />
+        <Compile Include="..\..\src\OS\Network\NetworkConfigStore.cs" Link="Linked\OS\Network\NetworkConfigStore.cs" />
+        <Compile Include="..\..\src\UI\Desktop\NetworkFlyoutLayout.cs" Link="Linked\UI\Desktop\NetworkFlyoutLayout.cs" />
+        <Compile Include="..\..\src\UI\Desktop\NetworkFlyoutController.cs" Link="Linked\UI\Desktop\NetworkFlyoutController.cs" />
         <Compile Include="..\..\src\Apps\**\*.cs" Link="Linked\Apps\%(RecursiveDir)%(Filename)%(Extension)" />
     </ItemGroup>
 

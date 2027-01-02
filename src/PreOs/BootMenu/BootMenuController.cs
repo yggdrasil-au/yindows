@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Timers;
 using yggdrasilKernel.Contracts.Boot;
 using yggdrasilKernel.Contracts.Kernel;
@@ -86,7 +87,11 @@ public sealed class BootMenuController {
 
                 if (remainingSeconds != lastDisplayedSeconds) {
                     lastDisplayedSeconds = remainingSeconds;
-                    Console.Write($"\rAutomatic boot into '{entries[selectedIndex].Title}' in {remainingSeconds}s...   ");
+                    int cols = KernelConsole.Default?.Cols ?? 60;
+                    if (cols <= 0) {
+                        cols = 60;
+                    }
+                    Console.Write('\r' + BootMenuFormatting.FormatCountdownLine(entries[selectedIndex].Title, remainingSeconds, cols));
                 }
 
                 if (remainingSeconds <= 0) {
@@ -273,7 +278,11 @@ public sealed class BootMenuController {
 
                 if (remainingSeconds != lastDisplayedSeconds) {
                     lastDisplayedSeconds = remainingSeconds;
-                    Console.Write($"\rAutomatic boot into YggdrasilOS in {remainingSeconds} second(s)...   ");
+                    int cols = KernelConsole.Default?.Cols ?? 60;
+                    if (cols <= 0) {
+                        cols = 60;
+                    }
+                    Console.Write('\r' + BootMenuFormatting.FormatCountdownLine("YggdrasilOS", remainingSeconds, cols));
                 }
 
                 if (remainingSeconds <= 0) {

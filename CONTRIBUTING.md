@@ -11,9 +11,16 @@ Thanks for contributing to YggdrasilOS. Keep changes focused, follow the reposit
 
 ## Source Layout
 
-Keep source beneath `src/` and organize files by subsystem where practical. The current shell files live in `src/subsystems/shell/`; disk formatting, kernel startup, and volume management live directly under `src/`.
+Keep source beneath `src/` organized across the strict acyclic 5-layer DAG:
 
-Use the file-scoped `yggdrasilKernel` namespace for project code. Do not add `src` or folder names to namespaces. Follow the existing K&R braces, four-space indentation, and always-braced control statements described in `Style.md`.
+- `src/Contracts/`: Layer 0 pure .NET BCL interfaces and shared records (`Boot`, `Kernel`, `OS`, `UI`)
+- `src/Kernel/`: Layer 1 HAL, logging, display mode ownership, storage/GPT/FAT32 space scanning (`VolumeSpaceCoordinator`, `Fat32SpaceScanner`), and VFS (`src/Kernel/Vfs/YindowsIO.cs`)
+- `src/PreOs/`: Layer 2A boot menu (`BootMenuController`), recovery shell (`PreOsShell`), line editor, scrollback, DiskManager CLI, and cooperative disk-space query
+- `src/OS/`: Layer 2B headless OS services (Paths, Registry, Accounts, Security, Session, Time, Assets, Installer, PowerShell, Execution)
+- `src/UI/` and `src/Apps/`: Layer 3 shared compositor, isolated screens, window manager, and built-in desktop applications
+- `src/Boot/`: Layer 4 compile-time composition root (`KernelServices`) and `BootCoordinator`
+
+Use file-scoped namespaces matching the folder path under `yggdrasilKernel.<FolderPath>` (verified by `tools/VerifyArchitecture.ps1`). Follow the existing K&R braces, four-space indentation, and always-braced control statements described in `Style.md`.
 
 ## Build and Validate
 
@@ -36,13 +43,21 @@ The repository scripts wrap the common workflows:
 dotnet build .\yggdrasilKernel.csproj -c Debug -r linux-arm64 --verbosity minimal
 ```
 
-There is no separate automated test project in the current workspace. For changes that affect boot or hardware-facing behavior, build the relevant architecture and perform a focused QEMU smoke test when safe to do so. Describe any checks that could not be run in the pull request.
+Run the architecture boundary check, host-side unit tests, and `CodebaseAnalyzer`:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\VerifyArchitecture.ps1
+dotnet test .\tests\Yggdrasil.Core.Tests\Yggdrasil.Core.Tests.csproj --no-restore
+dotnet run --project A:\RemakeEngine\Main\CodebaseAnalyzer\CodebaseAnalyzer.csproj -- .\src --summary
+```
+
+`.\tests\Yggdrasil.Core.Tests\Yggdrasil.Core.Tests.csproj` links pure-managed source files directly from `src/` (contracts, execution runtime, registry, accounts, installer, PowerShell, volume space coordinator, and apps). For changes that affect boot or hardware-facing behavior, build the relevant architecture and perform a focused QEMU smoke test using disposable disk images. Describe any checks that could not be run in the pull request.
 
 ## Disk Safety
 
 Storage commands can modify partition tables and filesystem contents. `DiskManager`'s `format` and `init` operations require confirmation, but confirmation does not make a disk disposable. Test only with disposable QEMU disk images; do not attach real disks or images containing data you need. The standard `run.ps1` attaches `Fat.C.img`, which the guest may modify.
 
-When changing partition handling, account for both MBR and GPT, rescan storage after changing a partition table, and preserve existing user data unless the command explicitly confirms a destructive format. Keep removable-media metadata behavior consistent with the volume-manager rules in `src/YindowsIO.cs`.
+When changing partition handling, account for both MBR and GPT, rescan storage after changing a partition table, and preserve existing user data unless the command explicitly confirms a destructive format. Keep removable-media metadata behavior consistent with the volume-manager rules in `src/Kernel/Vfs/YindowsIO.cs`.
 
 ## Pull Requests
 

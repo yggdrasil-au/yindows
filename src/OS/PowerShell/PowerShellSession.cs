@@ -31,7 +31,8 @@ public sealed class PowerShellSession : IPowerShellSession {
         IWindowManager? windowManager,
         IKernelLog log,
         IBootEnvironmentService? bootEnvironment = null,
-        IProcessManager? processManager = null
+        IProcessManager? processManager = null,
+        INetworkService? network = null
     ) {
         PsProviderRegistry providers = new(volumes, fileSystem, registry);
         _evaluator = new PsEvaluator(
@@ -49,7 +50,8 @@ public sealed class PowerShellSession : IPowerShellSession {
             versionString,
             initialLocation,
             bootEnvironment,
-            processManager
+            processManager,
+            network
         );
 
         AppendLine($"Yggdrasil PowerShell {versionString}", PsStreamKind.Accent);

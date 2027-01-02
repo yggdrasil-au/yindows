@@ -39,10 +39,13 @@ Stage optional Windows 10 UI assets (`segoeui.ttf`, `img0.png`, `img100.png`, `a
 Run the kernel in QEMU:
 
 ```powershell
-.\run.ps1
+.\run.ps1             # prompts for Live ISO vs Disk-only mode
+.\run.ps1 -WithIso    # boot Live ISO + attached disks (builds first unless -NoBuild)
+.\run.ps1 -DiskOnly   # boot installed disk only (no ISO, skips ISO build)
+.\run.ps1 -DiskOnly -DiskPath .\Build\test.img -Firmware uefi
 ```
 
-`run.ps1` builds the kernel and starts QEMU with `Fat.C.img` attached (plus `Build\assets.seed.img` as a read-only seed disk on `ahci0.2` when present). The kernel can write partition tables, metadata, and filesystems to attached writable images. Use disposable copies for development and never point the DiskManager at a disk containing data you need.
+When booted with `-WithIso`, the kernel can write partition tables, metadata, and filesystems to attached writable images (`Drives\Fat.C.img`, `Drives\Fat.D.img`, `Drives\Fat.A.img`, plus `Build\assets.seed.img` read-only snapshot on `ahci0.3` when present). Use disposable copies for development and never point the DiskManager at a disk containing data you need.
 
 ## Shell
 
@@ -70,6 +73,7 @@ Enter `os` to open the OS submenu (`OS> `) or run `os <subcommand>` directly:
 - `os user list | add <name> [password] | passwd <name> [newPassword] | del <name>`: manage local user accounts (default `SYSTEM`)
 - `os wallpaper desktop|lock image <path> | color <#RRGGBB>`: configure Desktop or Lock Screen backgrounds
 - `os inspect <path>`: inspect an executable binary header (PE32, PE32+, ELF32, ELF64, Yggdrasil native manifest)
+- `os net [status | dhcp | ping <host>]`: inspect network adapter status, renew DHCP, or send an ICMP ping
 - `os klog [count]`: display recent entries from the kernel log ring buffer
 
 `drives` and DiskManager volume listings show total capacity without scanning FAT allocation tables. Use `space` or `space D:` to request exact used/free space; the scan runs in the background and reports results when complete.
@@ -102,13 +106,13 @@ Persistent drive assignments use the v3 raw metadata partition when available an
 - `src/Contracts/`: Layer 0 pure .NET BCL interfaces and shared data types (`Boot`, `Kernel`, `OS`, `UI`)
 - `src/Kernel/`: Layer 1 HAL, diagnostics (`KernelLogger`), display ownership (`DisplayModeController`), storage formatting, and FAT-backed VFS (`YindowsIO`)
 - `src/PreOs/`: Layer 2A 10-second boot menu (`BootMenuController`), recovery shell (`PreOsShell`), line editor, scrollback, DiskManager CLI, and background disk-space query
-- `src/OS/`: Layer 2B headless OS services (`Paths`, crash-safe A/B `Registry`, `Accounts`, `Session`, `Time`, `Assets`, and `Execution` format detector/personality stubs)
+- `src/OS/`: Layer 2B headless OS services (`Paths`, crash-safe A/B `Registry`, `Accounts`, experimental `Security` vault/clipboard backed by managed CTR-DRBG, `Session`, `Time`, `Assets`, `Installer`, `PowerShell`, and `Execution` pure-managed Ring-0 software sandboxes for WebAssembly 1.0, Win32 PE32+, and Linux ELF64 — see [execution-runtime.md](Docs/src/current/execution-runtime.md))
 - `src/UI/`: Layer 3 shared off-screen compositor (`UI/Core`), isolated `LockScreen`, `LoginScreen`, and `Desktop` screens, and `UiSessionHost`
 - `Bootloader/`: Limine boot configuration
 - `Docs/`: `mdBook` documentation site ([Docs/src/SUMMARY.md](Docs/src/SUMMARY.md))
 - `tools/`: host tooling (`StageAssets.ps1`, `AssetSeeder/`, `VerifyArchitecture.ps1`, `GenerateTimeZoneCatalog.ps1`)
 
-The pre-Yindows shell is a kernel-mode maintenance environment, not firmware and not a user-mode process. The shell, DiskManager, storage layer, and current Yindows desktop all run in the same Cosmos kernel with the same privilege level. Cosmos provides kernel-thread scheduling, but this project does not yet implement isolated user processes or a syscall boundary. Source folders are organized by responsibility; namespaces are declared in the C# files.
+The pre-Yindows shell is a kernel-mode maintenance environment, not firmware and not a user-mode process. The shell, DiskManager, storage layer, current Yindows desktop, and external executable sandboxes (`.wasm`, `.exe`, `.elf`) all run in the same Cosmos Ring-0 kernel with the same privilege level. On Live ISO media, `SYSTEM` remains interactive for recovery; when installing with a named primary user (defaulting to `Standard`), `SYSTEM` becomes non-interactive (recovery/UAC-only). Hardware-isolated Ring-3 user processes and hardware-backed CSPRNG entropy (`IsHardwareBacked = false`) remain planned. Source folders are organized by responsibility; namespaces are declared as file-scoped namespaces matching folder paths.
 
 ## Cosmos Gen 3 References
 

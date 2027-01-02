@@ -413,6 +413,8 @@ public sealed class LoginScreenLayout {
 public enum DesktopHitTarget {
     None,
     StartButton,
+    TrayNetwork,
+    TrayClock,
     LockAction,
     SignOutAction,
     BootMenuAction,
@@ -503,6 +505,12 @@ public sealed class DesktopLayout {
     public UiRect TaskbarRect { get; }
     public UiRect StartButtonRect { get; }
     public UiRect TrayClockRect { get; }
+    public UiRect TrayNetworkRect => new(
+        TrayClockRect.X - UiScaling.Scale(36, ScalePercent),
+        TrayClockRect.Y,
+        UiScaling.Scale(36, ScalePercent),
+        TrayClockRect.Height
+    );
     public UiRect StartMenuRect { get; }
     public UiRect StartHeaderRect { get; }
     public UiRect StartFooterRect { get; }
@@ -625,6 +633,12 @@ public sealed class DesktopLayout {
         }
 
         if (!isStartMenuOpen) {
+            if (TrayClockRect.Contains(x, y)) {
+                return DesktopHitTarget.TrayClock;
+            }
+            if (TrayNetworkRect.Contains(x, y)) {
+                return DesktopHitTarget.TrayNetwork;
+            }
             return DesktopHitTarget.None;
         }
 

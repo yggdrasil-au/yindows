@@ -45,6 +45,9 @@
 - [Native Installer and Package Ownership](./concepts/native-installer-and-ownership.md)
 - [Foreign-OS Compatibility Sandboxes](./concepts/foreign-os-compatibility-sandboxes.md)
 - [Privilege Isolation and Syscall Boundaries](./concepts/privilege-isolation-and-syscalls.md)
+- [Filesystems Support Roadmap](./concepts/filesystems-roadmap.md)
+- [Archive, Text, and Disc Image Format Plans](./concepts/archive-and-disc-image-formats.md)
+- [Basic Notepad App Plan (Notepad++ Style)](./concepts/notepad-app-plan.md)
 - [Ideas Backlog](./concepts/ideas-backlog.md)
 
 # Part V — Governance & Specifications

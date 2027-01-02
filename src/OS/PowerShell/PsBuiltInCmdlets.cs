@@ -113,6 +113,7 @@ public static class PsBuiltInCmdlets {
         r.Register("Start-Process", "Processes", "Start-Process <path> [args...]", "Executes a sandboxed external binary (.wasm).", HandleStartProcess, "run", "exec");
         r.Register("Get-Process", "Processes", "Get-Process", "Lists running and recent external processes.", HandleGetProcess, "gproc");
         r.Register("Stop-Process", "Processes", "Stop-Process <pid>", "Terminates a running external process by PID.", HandleStopProcess, "killproc");
+        PsNetworkCmdlets.Register(r);
         r.Register("Exit-Session", "Shell", "Exit-Session", "Closes the PowerShell window or returns to PreOS.", HandleExitSession, "exit", "quit");
 
         return r;

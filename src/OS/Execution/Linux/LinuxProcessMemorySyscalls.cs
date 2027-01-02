@@ -33,9 +33,11 @@ internal static class LinuxProcessMemorySyscalls {
                 result = va != 0 ? unchecked((long)va) : LinuxSyscallDispatcher.ENOMEM;
                 return true;
             }
+            case 10: // mprotect
+                result = HandleMprotect(mem, a1, a2, a3);
+                return true;
             case 11: // munmap
-                mem.UnmapRegion(a1, unchecked((int)a2));
-                result = 0;
+                result = HandleMunmap(mem, a1, a2);
                 return true;
             case 12: // brk
                 result = unchecked((long)mem.SetBrk(a1));
@@ -205,32 +207,76 @@ internal static class LinuxProcessMemorySyscalls {
             case 299:
             case 307: result = -88; return true; // -ENOTSOCK
             case 434: result = LinuxSyscallDispatcher.ENOSYS; return true;
-            case 10:  // mprotect
+            case 35: // nanosleep
+                result = HandleNanosleep(mem, a1, a2);
+                return true;
+            case 230: // clock_nanosleep
+                result = HandleNanosleep(mem, a3, a4);
+                return true;
+            case 73:  // flock
+            case 74:  // fsync
+            case 75:  // fdatasync
+            case 91:  // fchmod
+            case 93:  // fchown
+            case 306: // syncfs
+                result = env.Fds.ContainsKey(unchecked((int)a1)) ? 0 : LinuxSyscallDispatcher.EBADF;
+                return true;
+            case 90:  // chmod
+            case 92:  // chown
+            case 94:  // lchown
+            case 132: // utime
+            case 235: // utimes
+                result = ValidatePathExists(env, LinuxSandboxEnvironment.AtFdCwd, a1);
+                return true;
+            case 260: // fchownat
+            case 261: // futimesat
+            case 268: // fchmodat
+            case 280: // utimensat
+                result = ValidatePathExists(env, unchecked((int)a1), a2);
+                return true;
+            case 105: // setuid
+            case 106: // setgid
+                result = IsCurrentIdOrUnchanged(a1) ? 0 : -1;
+                return true;
+            case 113: // setreuid
+            case 114: // setregid
+                result = IsCurrentIdOrUnchanged(a1) && IsCurrentIdOrUnchanged(a2) ? 0 : -1;
+                return true;
+            case 117: // setresuid
+            case 119: // setresgid
+                result = IsCurrentIdOrUnchanged(a1) && IsCurrentIdOrUnchanged(a2) && IsCurrentIdOrUnchanged(a3) ? 0 : -1;
+                return true;
+            case 112: // setsid
+                result = env.Pid;
+                return true;
+            case 121: // getpgid
+            case 124: // getsid
+                result = (a1 == 0 || unchecked((long)a1) == env.Pid) ? env.Pid : -3; // -ESRCH
+                return true;
+            case 135: // personality
+                result = (a1 == 0 || a1 == 0xFFFF_FFFFUL) ? 0 : LinuxSyscallDispatcher.EINVAL;
+                return true;
+            case 202: // futex
+                result = HandleFutex(mem, a1, a2, a3);
+                return true;
+            // Unsupported subsystems explicitly return -ENOSYS rather than fake success.
+            case 232: // epoll_wait
+            case 233: // epoll_ctl
+            case 237: // mbind
+            case 238: // set_mempolicy
+            case 239: // get_mempolicy
+            case 270: // pselect6
+            case 271: // ppoll
+            case 281: // epoll_pwait
+            case 441: // epoll_pwait2
+                result = LinuxSyscallDispatcher.ENOSYS;
+                return true;
+            // Documented safe single-process sandbox no-ops (approximated).
             case 13:  // rt_sigaction
             case 14:  // rt_sigprocmask
             case 24:  // sched_yield
             case 28:  // madvise
-            case 35:  // nanosleep
-            case 73:  // flock
-            case 74:  // fsync
-            case 75:  // fdatasync
-            case 90:  // chmod
-            case 91:  // fchmod
-            case 92:  // chown
-            case 93:  // fchown
-            case 94:  // lchown
-            case 105: // setuid
-            case 106: // setgid
-            case 112: // setsid
-            case 113: // setreuid
-            case 114: // setregid
-            case 117: // setresuid
-            case 119: // setresgid
-            case 121: // getpgid
-            case 124: // getsid
             case 131: // sigaltstack
-            case 132: // utime
-            case 135: // personality
             case 140: // getpriority
             case 141: // setpriority
             case 142: // sched_setparam
@@ -243,34 +289,93 @@ internal static class LinuxProcessMemorySyscalls {
             case 152: // munlockall
             case 160: // setrlimit
             case 162: // sync
-            case 202: // futex
             case 203: // sched_setaffinity
             case 221: // fadvise64
-            case 230: // clock_nanosleep
-            case 232: // epoll_wait
-            case 233: // epoll_ctl
-            case 235: // utimes
-            case 237: // mbind
-            case 238: // set_mempolicy
-            case 239: // get_mempolicy
-            case 260: // fchownat
-            case 261: // futimesat
-            case 268: // fchmodat
-            case 270: // pselect6
-            case 271: // ppoll
             case 273: // set_robust_list
-            case 280: // utimensat
-            case 281: // epoll_pwait
-            case 306: // syncfs
             case 324: // membarrier
             case 325: // mlock2
             case 334: // rseq
-            case 441: // epoll_pwait2
                 result = 0;
                 return true;
             default:
                 return false;
         }
+    }
+
+    private static long HandleMprotect(X64VirtualMemory mem, ulong addr, ulong len, ulong prot) {
+        if ((addr & 0xFFFUL) != 0 || unchecked((long)len) < 0) {
+            return LinuxSyscallDispatcher.EINVAL;
+        }
+        if (len == 0) {
+            return 0;
+        }
+        bool writable = (prot & 2UL) != 0;
+        return mem.TryProtectRegion(addr, unchecked((int)len), writable) ? 0 : LinuxSyscallDispatcher.ENOMEM;
+    }
+
+    private static long HandleMunmap(X64VirtualMemory mem, ulong addr, ulong len) {
+        if ((addr & 0xFFFUL) != 0 || unchecked((long)len) <= 0) {
+            return LinuxSyscallDispatcher.EINVAL;
+        }
+        mem.UnmapRegion(addr, unchecked((int)len));
+        return 0;
+    }
+
+    private static long HandleNanosleep(X64VirtualMemory mem, ulong reqPtr, ulong remPtr) {
+        if (reqPtr == 0 || !mem.IsMapped(reqPtr, 16)) {
+            return -14; // -EFAULT
+        }
+        long sec = unchecked((long)mem.ReadU64(reqPtr));
+        long nsec = unchecked((long)mem.ReadU64(reqPtr + 8));
+        if (sec < 0 || nsec < 0 || nsec >= 1_000_000_000L) {
+            return LinuxSyscallDispatcher.EINVAL;
+        }
+        if (remPtr != 0 && mem.IsMapped(remPtr, 16)) {
+            mem.FillBytes(remPtr, 0, 16);
+        }
+        return 0;
+    }
+
+    private static long HandleFutex(X64VirtualMemory mem, ulong uaddr, ulong op, ulong val) {
+        ulong cmd = op & 0x7FUL;
+        if (cmd == 1UL) { // FUTEX_WAKE
+            return 0;
+        }
+        if (cmd == 0UL) { // FUTEX_WAIT
+            if (uaddr == 0 || !mem.IsMapped(uaddr, 4)) {
+                return -14; // -EFAULT
+            }
+            return mem.ReadU32(uaddr) != unchecked((uint)val) ? -11 : LinuxSyscallDispatcher.ENOSYS; // -EAGAIN
+        }
+        return LinuxSyscallDispatcher.ENOSYS;
+    }
+
+    private static bool IsCurrentIdOrUnchanged(ulong id) {
+        uint v = unchecked((uint)id);
+        return v == 1000u || v == uint.MaxValue;
+    }
+
+    private static long ValidatePathExists(LinuxSandboxEnvironment env, int dirFd, ulong pathPtr) {
+        if (dirFd != LinuxSandboxEnvironment.AtFdCwd && !env.Fds.ContainsKey(dirFd)) {
+            return LinuxSyscallDispatcher.EBADF;
+        }
+        if (pathPtr == 0 || !env.Memory.IsMapped(pathPtr, 1)) {
+            return -14; // -EFAULT
+        }
+        string raw = env.Memory.ReadAsciiZ(pathPtr, 1024);
+        if (string.IsNullOrEmpty(raw)) {
+            return LinuxSyscallDispatcher.ENOENT;
+        }
+        string norm = env.NormalizePosixPath(dirFd, raw);
+        if (env.TryGetVirtualFile(norm, out _, out _)) {
+            return 0;
+        }
+        if (!env.TryResolveRootfsPath(norm, forWrite: false, out string hostPath)) {
+            return LinuxSyscallDispatcher.EACCES;
+        }
+        return env.FileSystem.FileExists(hostPath) || env.FileSystem.DirectoryExists(hostPath)
+            ? 0
+            : LinuxSyscallDispatcher.ENOENT;
     }
 
     private static long SetFs(X64VirtualMemory mem, ulong addr) {

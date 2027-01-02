@@ -84,8 +84,8 @@ public sealed class InstallerTests {
 
         string accText = Encoding.UTF8.GetString(fs.Files[@"C:\Yindows\Config\accounts.reg.a"]);
         Assert.True(AccountStoreSerializer.TryParse(accText, out _, out List<UserAccount> accounts, out string accErr), accErr);
-        Assert.Contains(accounts, a => a.Username == "SYSTEM");
-        Assert.Contains(accounts, a => a.Username == "Alice" && a.PrivilegeLevel == PrivilegeLevel.Admin && a.HasPassword);
+        Assert.Contains(accounts, a => a.Username == "SYSTEM" && !a.IsInteractive);
+        Assert.Contains(accounts, a => a.Username == "Alice" && a.PrivilegeLevel == PrivilegeLevel.Standard && a.HasPassword);
 
         Assert.Equal(OsBootMode.LiveWithExistingInstall, bootEnv.GetInfo().Mode);
         Assert.True(bootEnv.GetInfo().HasInstalledOsOnDisk);
@@ -382,10 +382,76 @@ public sealed class InstallerTests {
         }
     }
 
+    [Theory]
+    [InlineData(false, true, true, true, true, false, "None")]
+    [InlineData(true, false, true, true, true, false, "None")]
+    [InlineData(true, true, false, true, false, false, "None")]
+    [InlineData(true, true, true, false, false, true, "Limine(UEFI)")]
+    [InlineData(true, true, false, true, true, true, "Limine(BIOS)")]
+    [InlineData(true, true, true, true, true, true, "Limine(UEFI+BIOS)")]
+    public void Install_ReportsExactBootStatus_AndFailsWhenNotBootable(
+        bool kernelCopied,
+        bool configWritten,
+        bool efiCopied,
+        bool biosStageWritten,
+        bool biosSysCopied,
+        bool expectedSuccess,
+        string expectedBootLabel
+    ) {
+        TestVolumeService volumes = new(new[] { @"E:\" }, new[] { @"E:\" });
+        TestFileSystem fs = new();
+        BootDeploymentStatus status = new(kernelCopied, configWritten, efiCopied, biosStageWritten, biosSysCopied, "diag");
+        TestDiskManagement disks = new(new[] {
+            new PhysicalDiskInfo(1, "DISPOSABLE", 1048576, 512, 536870912UL, 0, false, Array.Empty<string>(), false)
+        }) {
+            OnFormatWithStatus = idx => {
+                volumes.AddDrive(@"C:\");
+                return (true, "C", status, "Formatted disk 1.");
+            }
+        };
+
+        OsInstallerService installer = CreateInstaller(volumes, fs, disks);
+        InstallResult result = installer.Install(new InstallRequest(
+            InstallTargetKind.UnformattedPhysicalDisk, null, 1, "FORMAT", true, true, "alice", "pw", "UTC", false, false));
+
+        Assert.Equal(expectedSuccess, result.Success);
+        Assert.True(result.IsVolumePopulated);
+        Assert.NotNull(result.BootStatus);
+        Assert.Equal(expectedBootLabel, result.BootStatus!.BootloaderLabel);
+
+        string meta = Encoding.UTF8.GetString(fs.Files[@"C:\Yindows\install.meta"]);
+        Assert.Contains($"Bootloader={expectedBootLabel}", meta);
+        Assert.Contains($"Bootable={(expectedSuccess ? "true" : "false")}", meta);
+    }
+
+    [Fact]
+    public void Install_BlankUserKeepsSystemInteractive_AndExplicitAdminCreatesAdmin() {
+        TestVolumeService volumes = new(new[] { @"C:\" }, Array.Empty<string>());
+        TestFileSystem fs = new();
+        OsInstallerService installer = CreateInstaller(volumes, fs, new TestDiskManagement(Array.Empty<PhysicalDiskInfo>()));
+
+        InstallResult blankRes = installer.Install(new InstallRequest(
+            InstallTargetKind.ExistingVolume, "C", null, string.Empty, false, true, "", "", "UTC", false, OverwriteExisting: true));
+        Assert.True(blankRes.Success);
+        string blankAcc = Encoding.UTF8.GetString(fs.Files[@"C:\Yindows\Config\accounts.reg.a"]);
+        Assert.True(AccountStoreSerializer.TryParse(blankAcc, out _, out List<UserAccount> blankAccounts, out _));
+        Assert.Contains(blankAccounts, a => a.Username == "SYSTEM" && a.IsInteractive);
+
+        InstallResult adminRes = installer.Install(new InstallRequest(
+            InstallTargetKind.ExistingVolume, "C", null, string.Empty, false, true, "boss", "pw", "UTC", false, OverwriteExisting: true,
+            InitialUserPrivilege: PrivilegeLevel.Admin, DisableSystemInteractiveLogin: true));
+        Assert.True(adminRes.Success);
+        string adminAcc = Encoding.UTF8.GetString(fs.Files[@"C:\Yindows\Config\accounts.reg.a"]);
+        Assert.True(AccountStoreSerializer.TryParse(adminAcc, out _, out List<UserAccount> adminAccounts, out _));
+        Assert.Contains(adminAccounts, a => a.Username == "SYSTEM" && !a.IsInteractive);
+        Assert.Contains(adminAccounts, a => a.Username == "boss" && a.PrivilegeLevel == PrivilegeLevel.Admin);
+    }
+
     private sealed class TestDiskManagement : IDiskManagementService {
         private readonly PhysicalDiskInfo[] _disks;
         public int FormatCalls { get; private set; }
         public Func<int, (bool ok, string? letter, string msg)>? OnFormat { get; set; }
+        public Func<int, (bool ok, string? letter, BootDeploymentStatus status, string msg)>? OnFormatWithStatus { get; set; }
 
         public TestDiskManagement(PhysicalDiskInfo[] disks) {
             _disks = disks;
@@ -393,20 +459,35 @@ public sealed class InstallerTests {
 
         public PhysicalDiskInfo[] GetPhysicalDisks() => _disks;
         public bool PrepareAndFormatDisk(int diskIndex, out string? assignedDriveLetter, out string message) {
-            return PrepareAndFormatBootableDisk(diskIndex, out assignedDriveLetter, out _, out message);
+            return PrepareAndFormatBootableDisk(diskIndex, out assignedDriveLetter, out bool _, out message);
         }
 
         public bool PrepareAndFormatBootableDisk(int diskIndex, out string? assignedDriveLetter, out bool bootloaderInstalled, out string message) {
+            bool ok = PrepareAndFormatBootableDisk(diskIndex, out assignedDriveLetter, out BootDeploymentStatus status, out message);
+            bootloaderInstalled = status.IsAnyBootable;
+            return ok;
+        }
+
+        public bool PrepareAndFormatBootableDisk(int diskIndex, out string? assignedDriveLetter, out BootDeploymentStatus bootStatus, out string message) {
             FormatCalls++;
+            if (OnFormatWithStatus is not null) {
+                (bool ok, string? letter, BootDeploymentStatus status, string msg) = OnFormatWithStatus(diskIndex);
+                assignedDriveLetter = letter;
+                bootStatus = status;
+                message = msg;
+                return ok;
+            }
             if (OnFormat is not null) {
                 (bool ok, string? letter, string msg) = OnFormat(diskIndex);
                 assignedDriveLetter = letter;
-                bootloaderInstalled = ok;
+                bootStatus = ok
+                    ? new BootDeploymentStatus(true, true, true, true, true, msg)
+                    : new BootDeploymentStatus(false, false, false, false, false, msg);
                 message = msg;
                 return ok;
             }
             assignedDriveLetter = null;
-            bootloaderInstalled = false;
+            bootStatus = new BootDeploymentStatus(false, false, false, false, false, "No format handler.");
             message = "No format handler.";
             return false;
         }

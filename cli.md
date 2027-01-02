@@ -99,7 +99,15 @@ cosmos run --iso '<path-to-current-build.iso>'
 
 To attach a **disposable** disk image, add `--disk '<path-to-disposable.img>'`. Disk arguments can be repeated; use `cosmos run --help` for supported device kinds. `--debug` starts QEMU waiting for GDB on port 1234; see the [Cosmos debugging guide](https://valentinbreiz.github.io/nativeaot-patcher/articles/user/debugging.html).
 
-`.\run.ps1` builds and launches QEMU directly, but currently hard-codes this machine's QEMU, ISO, and image paths. It attaches both `Fat.C.img` and `Fat.D.img` writable and points at `output-x64\yggdrasilKernel.iso`, which may not be the latest build output. Inspect and adjust the script before using it on another checkout or with disposable images.
+`.\run.ps1` launches QEMU directly with support for interactive or scripted boot modes:
+
+```pwsh
+.\run.ps1                                       # prompts for Live ISO vs Disk-only
+.\run.ps1 -WithIso [-NoBuild] [-Width W] [-Height H] [-NoWhpx] [-Firmware bios|uefi] [-Headless] [-NoNetwork] [-NicModel e1000e|virtio-net]
+.\run.ps1 -DiskOnly [-DiskPath <path>] [-Firmware bios|uefi] [-NoWhpx] [-Headless] [-NoNetwork] [-NicModel e1000e|virtio-net]
+```
+
+Passing `-WithIso` or `-DiskOnly` skips the interactive prompt. By default QEMU attaches a SLiRP user-mode NIC (`-netdev user,id=net0 -device e1000e,netdev=net0`); use `-NicModel virtio-net` to switch to `virtio-net-pci` or `-NoNetwork` to omit networking. `-DiskOnly` skips rebuilding the ISO, omits `ide-cd` and `assets.seed.img`, and boots the primary disk directly (`-boot c`). By default `-WithIso` uses the newest built `yggdrasilKernel.iso` and attaches `Drives\Fat.C.img`, `Fat.D.img`, `Fat.A.img`, and `Build\assets.seed.img` (snapshot/read-only) when present.
 
 **Disk safety:** The kernel and DiskManager can modify attached disk images, including partition tables and filesystems. Never attach a real disk or an image containing data you need when testing destructive operations.
 

@@ -49,6 +49,11 @@ public sealed class DesktopView : IUiScreen {
     private readonly LiveBackgroundController? _liveBackground;
     private readonly IContextMenuService? _contextMenu;
     private readonly IClipboardService? _clipboardService;
+    private readonly INetworkService? _networkService;
+    private readonly IRegistryService? _registryService;
+    private readonly Action? _onOpenNetworkSettings;
+    private readonly CalendarFlyoutController _calendarFlyout = new();
+    private readonly NetworkFlyoutController _networkFlyout = new();
 
     private ICompositor? _compositor;
     private int[] _startLogoPixels = FallbackAssets.StartLogoPixels;
@@ -90,7 +95,10 @@ public sealed class DesktopView : IUiScreen {
         IBootEnvironmentService? bootEnvironment = null,
         LiveBackgroundController? liveBackground = null,
         IContextMenuService? contextMenu = null,
-        IClipboardService? clipboardService = null
+        IClipboardService? clipboardService = null,
+        INetworkService? networkService = null,
+        IRegistryService? registryService = null,
+        Action? onOpenNetworkSettings = null
     ) {
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _assetService = assetService ?? throw new ArgumentNullException(nameof(assetService));
@@ -102,6 +110,9 @@ public sealed class DesktopView : IUiScreen {
         _liveBackground = liveBackground;
         _contextMenu = contextMenu;
         _clipboardService = clipboardService;
+        _networkService = networkService;
+        _registryService = registryService;
+        _onOpenNetworkSettings = onOpenNetworkSettings;
     }
 
     /* :: :: Constructor :: END :: */
@@ -109,6 +120,7 @@ public sealed class DesktopView : IUiScreen {
     /* :: :: Properties :: START :: */
 
     public bool LastInputConsumedByChrome { get; private set; }
+    internal CalendarFlyoutController CalendarFlyout => _calendarFlyout;
 
     /* :: :: Properties :: END :: */
     // //
@@ -118,6 +130,9 @@ public sealed class DesktopView : IUiScreen {
         _compositor = compositor ?? throw new ArgumentNullException(nameof(compositor));
         _fullRedrawNeeded = true;
         _isStartMenuOpen = false;
+        DesktopLayout enterLayout = DesktopLayout.Create(compositor.Width, compositor.Height, compositor.ScalePercent);
+        _calendarFlyout.Close(enterLayout, compositor: null);
+        _networkFlyout.Close(enterLayout, compositor: null);
         _hoveredTarget = DesktopHitTarget.None;
         _hoveredAppIndex = -1;
         _hoveredTaskbarIndex = -1;
@@ -146,6 +161,9 @@ public sealed class DesktopView : IUiScreen {
 
     public void OnExit() {
         _isStartMenuOpen = false;
+        DesktopLayout exitLayout = DesktopLayout.Create(1920, 1080);
+        _calendarFlyout.Close(exitLayout, compositor: null);
+        _networkFlyout.Close(exitLayout, compositor: null);
         _hoveredTarget = DesktopHitTarget.None;
         _hoveredAppIndex = -1;
         _hoveredTaskbarIndex = -1;
@@ -215,6 +233,8 @@ public sealed class DesktopView : IUiScreen {
 
         IReadOnlyList<IAppDescriptor> desktopApps = GetFilteredApps(desktopOnly: true);
         bool pointerOverDesktopArea = !_isStartMenuOpen
+            && !_calendarFlyout.IsOpen
+            && !_networkFlyout.IsOpen
             && !layout.TaskbarRect.Contains(input.MouseX, input.MouseY)
             && !IsPointOverAnyOpenWindow(input.MouseX, input.MouseY);
         int newDesktopIconHover = pointerOverDesktopArea
@@ -247,11 +267,62 @@ public sealed class DesktopView : IUiScreen {
             }
         }
 
+        if (input.LeftJustPressed && layout.TrayNetworkRect.Contains(input.MouseX, input.MouseY)) {
+            if (_isStartMenuOpen) {
+                CloseStartMenu(layout);
+            }
+            if (_calendarFlyout.IsOpen) {
+                _calendarFlyout.Close(layout, _compositor);
+            }
+            _networkFlyout.Toggle(layout, _compositor);
+            LastInputConsumedByChrome = true;
+            return UiTransitionRequest.None;
+        }
+
+        if (input.LeftJustPressed && layout.TrayClockRect.Contains(input.MouseX, input.MouseY)) {
+            if (_isStartMenuOpen) {
+                CloseStartMenu(layout);
+            }
+            if (_networkFlyout.IsOpen) {
+                _networkFlyout.Close(layout, _compositor);
+            }
+            _calendarFlyout.Toggle(layout, localNow, _compositor);
+            LastInputConsumedByChrome = true;
+            return UiTransitionRequest.None;
+        }
+
+        if (_networkFlyout.IsOpen) {
+            if (input.LeftJustPressed && hover == DesktopHitTarget.StartButton) {
+                _networkFlyout.Close(layout, _compositor);
+                ToggleStartMenu(layout);
+                LastInputConsumedByChrome = true;
+                return UiTransitionRequest.None;
+            }
+            if (_networkFlyout.Update(input, layout, _networkService, _registryService, _onOpenNetworkSettings, _compositor)) {
+                LastInputConsumedByChrome = true;
+                return UiTransitionRequest.None;
+            }
+        }
+
+        if (_calendarFlyout.IsOpen) {
+            if (input.LeftJustPressed && hover == DesktopHitTarget.StartButton) {
+                _calendarFlyout.Close(layout, _compositor);
+                ToggleStartMenu(layout);
+                LastInputConsumedByChrome = true;
+                return UiTransitionRequest.None;
+            }
+            bool handledByCalendar = _calendarFlyout.Update(input, localNow, layout, _timeService, _compositor);
+            if (handledByCalendar) {
+                LastInputConsumedByChrome = true;
+                return UiTransitionRequest.None;
+            }
+        }
+
         if (_isStartMenuOpen) {
             LastInputConsumedByChrome = true;
         }
 
-        if (input.RightJustPressed && _contextMenu is not null && !_isStartMenuOpen) {
+        if (input.RightJustPressed && _contextMenu is not null && !_isStartMenuOpen && !_calendarFlyout.IsOpen && !_networkFlyout.IsOpen) {
             if (layout.TaskbarRect.Contains(input.MouseX, input.MouseY) && newTaskbarHover >= 0 && _windowManager is not null) {
                 IReadOnlyList<WindowSnapshot> wins = _windowManager.GetWindows();
                 if (newTaskbarHover < wins.Count) {
@@ -433,6 +504,12 @@ public sealed class DesktopView : IUiScreen {
             if (_isStartMenuOpen) {
                 RenderStartMenu(compositor, layout);
             }
+            if (_calendarFlyout.IsOpen) {
+                _calendarFlyout.Render(compositor, layout, _timeService?.GetLocalNow() ?? DateTime.UtcNow, _timeService);
+            }
+            if (_networkFlyout.IsOpen) {
+                _networkFlyout.Render(compositor, layout, _networkService);
+            }
             _fullRedrawNeeded = false;
             return;
         }
@@ -445,6 +522,8 @@ public sealed class DesktopView : IUiScreen {
         if (dirty.Intersects(layout.TaskbarRect)) {
             if (dirty.X == layout.TrayClockRect.X && dirty.Width == layout.TrayClockRect.Width && dirty.Y >= layout.TaskbarRect.Y) {
                 RenderTrayClock(compositor, layout, drawBackground: true);
+            } else if (dirty.X == layout.TrayNetworkRect.X && dirty.Width == layout.TrayNetworkRect.Width && dirty.Y >= layout.TaskbarRect.Y) {
+                RenderTrayNetwork(compositor, layout, drawBackground: true);
             } else if (dirty.X == layout.StartButtonRect.X && dirty.Width == layout.StartButtonRect.Width && dirty.Y >= layout.TaskbarRect.Y) {
                 RenderStartButton(compositor, layout, drawBackground: true);
             } else {
@@ -454,6 +533,14 @@ public sealed class DesktopView : IUiScreen {
 
         if (_isStartMenuOpen && dirty.Intersects(layout.StartMenuRect)) {
             RenderStartMenu(compositor, layout);
+        }
+
+        if (_calendarFlyout.IsOpen && dirty.Intersects(_calendarFlyout.GetBounds(layout))) {
+            _calendarFlyout.Render(compositor, layout, _timeService?.GetLocalNow() ?? DateTime.UtcNow, _timeService);
+        }
+
+        if (_networkFlyout.IsOpen && dirty.Intersects(_networkFlyout.GetBounds(layout))) {
+            _networkFlyout.Render(compositor, layout, _networkService);
         }
     }
 
@@ -465,7 +552,18 @@ public sealed class DesktopView : IUiScreen {
         compositor.FillRect(layout.TaskbarRect, FallbackAssets.TaskbarBackgroundArgb);
         RenderStartButton(compositor, layout, drawBackground: false);
         RenderTaskbarWindowStrip(compositor, layout);
+        RenderTrayNetwork(compositor, layout, drawBackground: false);
         RenderTrayClock(compositor, layout, drawBackground: false);
+    }
+
+    private void RenderTrayNetwork(ICompositor compositor, DesktopLayout layout, bool drawBackground) {
+        if (_networkFlyout.IsOpen || _hoveredTarget == DesktopHitTarget.TrayNetwork) {
+            compositor.FillRect(layout.TrayNetworkRect, FallbackAssets.StartButtonHoverArgb);
+        } else if (drawBackground) {
+            compositor.FillRect(layout.TrayNetworkRect, FallbackAssets.TaskbarBackgroundArgb);
+        }
+        NetworkConnectionState state = _networkService?.GetStatus().State ?? NetworkConnectionState.Unavailable;
+        NetworkFlyoutController.RenderTaskbarNetworkIcon(compositor, layout.TrayNetworkRect, state);
     }
 
     private void RenderTaskbarWindowStrip(ICompositor compositor, DesktopLayout layout) {
@@ -709,7 +807,9 @@ public sealed class DesktopView : IUiScreen {
     }
 
     private void RenderTrayClock(ICompositor compositor, DesktopLayout layout, bool drawBackground) {
-        if (drawBackground) {
+        if (_calendarFlyout.IsOpen || _hoveredTarget == DesktopHitTarget.TrayClock) {
+            compositor.FillRect(layout.TrayClockRect, FallbackAssets.StartButtonHoverArgb);
+        } else if (drawBackground) {
             compositor.FillRect(layout.TrayClockRect, FallbackAssets.TaskbarBackgroundArgb);
         }
 
@@ -1092,7 +1192,7 @@ public sealed class DesktopView : IUiScreen {
     private UiRect GetTaskbarStripRect(DesktopLayout layout) {
         int gap = UiScaling.Scale(8, layout.ScalePercent);
         int startX = layout.StartButtonRect.Right + gap;
-        int endX = layout.TrayClockRect.X - gap;
+        int endX = layout.TrayNetworkRect.X - gap;
         return new UiRect(startX, layout.TaskbarRect.Y, Math.Max(0, endX - startX), layout.TaskbarRect.Height);
     }
 
@@ -1331,6 +1431,8 @@ public sealed class DesktopView : IUiScreen {
 
     private static bool IsHoverableTarget(DesktopHitTarget target) {
         return target == DesktopHitTarget.StartButton
+            || target == DesktopHitTarget.TrayNetwork
+            || target == DesktopHitTarget.TrayClock
             || target == DesktopHitTarget.LockAction
             || target == DesktopHitTarget.SignOutAction
             || target == DesktopHitTarget.BootMenuAction
@@ -1348,6 +1450,12 @@ public sealed class DesktopView : IUiScreen {
             case DesktopHitTarget.StartButton:
                 _compositor.Invalidate(layout.StartButtonRect);
                 break;
+            case DesktopHitTarget.TrayNetwork:
+                _compositor.Invalidate(layout.TrayNetworkRect);
+                break;
+            case DesktopHitTarget.TrayClock:
+                _compositor.Invalidate(layout.TrayClockRect);
+                break;
             case DesktopHitTarget.LockAction:
             case DesktopHitTarget.SignOutAction:
             case DesktopHitTarget.BootMenuAction:
@@ -1360,6 +1468,14 @@ public sealed class DesktopView : IUiScreen {
     }
 
     private void ToggleStartMenu(DesktopLayout layout) {
+        if (!_isStartMenuOpen) {
+            if (_calendarFlyout.IsOpen) {
+                _calendarFlyout.Close(layout, _compositor);
+            }
+            if (_networkFlyout.IsOpen) {
+                _networkFlyout.Close(layout, _compositor);
+            }
+        }
         _isStartMenuOpen = !_isStartMenuOpen;
         _hoveredAppIndex = -1;
         _compositor?.Invalidate(layout.StartMenuRect);
@@ -1367,12 +1483,18 @@ public sealed class DesktopView : IUiScreen {
     }
 
     public void CloseStartMenuIfOpen() {
-        if (!_isStartMenuOpen) {
-            return;
-        }
         int screenWidth = _compositor?.Width ?? 1920;
         int screenHeight = _compositor?.Height ?? 1080;
         DesktopLayout layout = DesktopLayout.Create(screenWidth, screenHeight, _compositor?.ScalePercent);
+        if (_calendarFlyout.IsOpen) {
+            _calendarFlyout.Close(layout, _compositor);
+        }
+        if (_networkFlyout.IsOpen) {
+            _networkFlyout.Close(layout, _compositor);
+        }
+        if (!_isStartMenuOpen) {
+            return;
+        }
         CloseStartMenu(layout);
     }
 

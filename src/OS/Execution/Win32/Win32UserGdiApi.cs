@@ -191,9 +191,9 @@ internal static class Win32UserGdiApi {
             }
             case "ShowWindow":
             case "UpdateWindow": {
-                if (env.Windows.TryGetValue(a.A1, out Win32WindowState? ws) && ws is not null && !ws.PaintedOnce && ws.WndProc != 0 && env.Cpu is not null) {
+                if (env.Windows.TryGetValue(a.A1, out Win32WindowState? ws) && ws is not null && !ws.PaintedOnce && ws.WndProc != 0 && env.CallbackInvoker is not null) {
                     ws.PaintedOnce = true;
-                    env.Cpu.InvokeCallback(mem, ws.WndProc, a.A1, WmPaint, 0, 0, env);
+                    env.CallbackInvoker.InvokeCallback(ws.WndProc, a.A1, WmPaint, 0, 0);
                 }
                 return 1;
             }
